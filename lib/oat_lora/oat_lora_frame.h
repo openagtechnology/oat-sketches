@@ -86,6 +86,15 @@ enum SensorKind : uint8_t {
                     // A 433/915 MHz weather station (Acurite, Fine Offset, LaCrosse ...) heard by
                     // a receiver on the node. Like BLE: not wired, identified by what it broadcasts,
                     // may come and go. The station's own id is the stream id, never the node's.
+  SK_BLE     = 14,  // id = 6-byte BLE MAC, OPTIONALLY followed by the decoded model string
+                    // (bounded, <=16 bytes, e.g. "H5075") -> stream id "AA:BB:CC:DD:EE:FF"
+                    // (UPPERCASE, colons; the model bytes are provenance only, never part of the
+                    // id). A Bluetooth sensor (Govee, GoveeLife, ATC, Inkbird ...) heard by a BLE
+                    // scan on the node and decoded with Theengs — the far end of SK_RF433, but
+                    // BLE. The MAC string is EXACTLY what the BLE Listener publishes as the stream
+                    // id (NimBLEAddress::toString(), upper-cased), so a sensor carried between a
+                    // Wi-Fi BLE-Listener and a LoRa field node keeps ONE series. The sensor's own
+                    // id, never the node's.
 };
 
 struct Code {
@@ -270,6 +279,19 @@ inline void streamIdFor(uint32_t unitId, uint8_t sensorKind, const uint8_t* id, 
     case SK_CONTACT: snprintf(out, outLen, "%08lx:c%u", (unsigned long)unitId, idLen ? id[0] : 0); break;
     case SK_HX711:   snprintf(out, outLen, "%08lx:hx%u", (unsigned long)unitId, idLen ? id[0] : 0); break;
     case SK_RF433:   snprintf(out, outLen, "rf433:%s", hex); break;   // model code byte then the station's id bytes
+    case SK_BLE: {   // the UPPERCASE colon-MAC the BLE Listener publishes, so the series is one.
+      // Only the first 6 bytes (the MAC) form the id; any trailing bytes are the optional
+      // model string, which is provenance for the gateway, not part of the stream id.
+      static const char* U = "0123456789ABCDEF";
+      size_t o = 0;
+      for (uint8_t i = 0; i < idLen && i < 6 && o + 3 < outLen; i++) {
+        if (i && o + 1 < outLen) out[o++] = ':';
+        out[o++] = U[id[i] >> 4];
+        out[o++] = U[id[i] & 0xF];
+      }
+      out[o < outLen ? o : outLen - 1] = 0;
+      break;
+    }
     default:         snprintf(out, outLen, "%08lx", (unsigned long)unitId); break;
   }
 }

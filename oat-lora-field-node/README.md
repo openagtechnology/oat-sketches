@@ -92,6 +92,13 @@ with each field sensor as its own stream.
    there, live**, each under its own factory serial, with the node's signal and
    battery beside them. No account, no registration; showing up in the data is
    the registration.
+6. **Govee over LoRa (optional).** Flash a **`-ble`** image (its own install button)
+   and the node also hears the farm-kit Bluetooth sensors — Govee H5075, GoveeLife
+   fridge thermometers — and relays each over LoRa under its own MAC, so a cooler with
+   no Wi-Fi uses the same Govees as every other farm. No pairing: power the node near
+   the sensors; `status` lists each one with its readings. `ble off` stops the scan,
+   `set blemacs <macs>` limits it to listed devices. This build is GPL (Theengs) — see
+   [BLE sensors](#ble-sensors) and [License](#license).
 
 ## Wiring
 
@@ -157,6 +164,7 @@ Transmit power defaults to 17 dBm, or 10 dBm on a V4 whose amplifier adds about
 | Heltec WiFi LoRa 32 **V4** | ESP32-S3 · SX1262 + RF front end | **tested** — a DS18B20 reading crossed the air and landed at the endpoint under its serial |
 | Heltec WiFi LoRa 32 **V3** | ESP32-S3 · SX1262 | beta — boots, radio ok, frames sent |
 | Heltec WiFi LoRa 32 **V2 / V2.1** | ESP32 (classic) · SX1276 | beta — CP2102 USB, may need a driver |
+| **V4 / V3 `-ble`** | ESP32-S3 · SX1262 + Bluetooth | **untested** — the opt-in **BLE relay** (Govee &c. over LoRa); not yet built with the toolchain or heard at the endpoint. **GPL** via Theengs; own install button. See [BLE sensors](#ble-sensors) · [License](#license) |
 
 ## Power
 
@@ -188,7 +196,7 @@ Building it yourself:
 
 ```bash
 pipx install platformio        # or: pip install --user platformio
-./build.sh                     # all three boards
+./build.sh                     # the three default (Apache-2.0) images + the two -ble images
 ```
 
 No host toolchain?
@@ -199,7 +207,47 @@ SKIP_BUILD=1 ./build.sh            # then the asset steps
 ```
 
 Images are named by env because the V3 and V4 share a chip family and a
-browser installer cannot tell them apart.
+browser installer cannot tell them apart. The `heltec-v3-ble` / `heltec-v4-ble`
+images are the **optional BLE relay** (see [BLE sensors](#ble-sensors) and
+[License](#license)); for an Apache-2.0-only build, drop them from `default_envs`
+in `platformio.ini`.
+
+## BLE sensors
+
+The node can also hear Bluetooth sensors — Govee H5075, GoveeLife fridge
+thermometers, and the rest of the [Theengs](https://decoder.theengs.io/) catalogue
+— and carry each one over LoRa under its **own MAC**, the exact stream id the
+[BLE Listener](../oat-ble-listener/) publishes. So a cooler with no Wi-Fi uses the
+same Govees as every other farm, with no soldering, and a sensor carried between a
+Wi-Fi BLE-Listener and a LoRa node keeps one unbroken series.
+
+This is an **opt-in build** (`-ble` images / `-DOAT_LORA_BLE`) for the licensing
+reason in [License](#license); the default images don't include it. On a BLE build:
+passive scan, the Listener's "real sensors only" gate and MAC allow-list, a bounded
+table (16), release after 10 silent minutes. Only measurands already in the codebook
+ride the air (temperature, humidity, battery); anything else is counted and shown in
+`status`. Console: `ble off` to disable the scan, `set blemacs <macs>` to report only
+listed devices.
+
+**Before it's trusted (bench plan — not yet done).** The `-ble` image is *untested*
+until a reading crosses the air to an endpoint ([Boards](#boards)):
+
+1. **Decode:** flash the [BLE Listener](../oat-ble-listener/) on an ESP32-S3 DevKitC-1
+   and confirm its status page lists the GoveeLife fridge thermometer with a temperature.
+   The H5075 is known to decode; if the fridge model isn't in Theengs, that's a decoder
+   PR to [Theengs](https://decoder.theengs.io/) first — this relay can only carry what
+   Theengs decodes (a non-match shows as `matched 0` in `status`).
+2. **Bench:** a V4 `-ble` node + a V4 [gateway](../oat-lora-gateway/) pointed at the
+   test endpoint. The Govee appears under its **MAC** with temperature, humidity and
+   battery — the *same* stream id the BLE Listener gives it.
+3. **Mixed:** a Govee + a DS18B20 on one node; enough sensors to spill the roster into a
+   second frame; confirm 10-minute release + re-file, and that a gateway reboot restores
+   the rosters.
+4. **Placement:** Govee inside the walk-in/fridge, node outside — record the Govee's RSSI
+   at the node (`status`) and the LoRa RSSI at the gateway.
+5. **Soak:** 24 h, no reboots, steady free heap and worker-stack headroom (both on the
+   node's `status`).
+6. Repeat step 2 on a V3 if one is available; otherwise its row stays **beta**/untested.
 
 ## FAQ
 
@@ -235,5 +283,16 @@ No; nothing answers it. The screen says *sent* and the gateway's screen says
 - [`../lib/oat_lora/`](../lib/oat_lora/) — the over-air contract and the radio pin maps.
 - [The oat-ods standard](https://openagriculturetechnology.com/standard/reference/) — what the gateway emits.
 
+## License
+
+The default field-node images are **Apache-2.0** — they link no BLE libraries.
+
+The optional **`-ble` images** link [Theengs Decoder](https://decoder.theengs.io/),
+which is GPL-family, so a **distributed** `-ble` binary inherits that obligation —
+the same posture as the [BLE Listener](../oat-ble-listener/). The BLE libraries are
+declared only in the `-ble` PlatformIO envs, so the default images stay Apache-2.0
+and unaffected. Treat a `-ble` build as GPL-governed when you distribute it; keep it
+open, which is the right posture for OAT anyway.
+
 ---
-*Code: Apache-2.0 · Docs: CC BY 4.0 · An [OAT](https://openagriculturetechnology.com/) sketch — an OpenCDC initiative.*
+*Code: Apache-2.0 (default images) · `-ble` images: GPL-family via Theengs · Docs: CC BY 4.0 · An [OAT](https://openagriculturetechnology.com/) sketch — an OpenCDC initiative.*

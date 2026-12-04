@@ -1,5 +1,5 @@
 /* =============================================================================
-   OAT LoRa Gateway  —  v1.1.4
+   OAT LoRa Gateway  —  v1.2.0
    OpenAgricultureTechnology.com  ·  the Sketch Library (Collect layer)
    -----------------------------------------------------------------------------
    The far-field twin of the BLE Listener. An ESP32 with a LoRa radio (Heltec WiFi
@@ -14,8 +14,8 @@
      reads the frame on the main loop, validates it (magic, version, CRC), and:
        ROSTER  files sub-id -> hardware id for that unit and claims a slot per
                sensor under the id the wired sketch for that part would have used
-               (ds18b20:<rom>, sht30:<serial>, <unit>:a<pin>), so a probe moved
-               from a Wi-Fi node keeps its series.
+               (ds18b20:<rom>, sht30:<serial>, <unit>:a<pin>, or a BLE sensor's MAC),
+               so a probe — or a Govee — moved from a Wi-Fi node keeps its series.
        DATA    folds each reading into its sensor's slot via the codebook; stamps
                the unit's link quality (RSSI, SNR, battery) on every slot it owns.
      A unit that goes silent for 3 of its announced intervals has its slots
@@ -27,6 +27,17 @@
    endpoint owns the hardware-to-place map.
 
    CHANGELOG
+     1.2.0  BLE sensors over LoRa. A field node running the v1.4.0 -ble build relays
+            Bluetooth sensors (Govee &c.) under a new frame SensorKind SK_BLE (the 6-byte
+            MAC, optionally + a decoded model string). No decode or new path here: the
+            roster/data flow is unchanged and streamIdFor() already renders the id
+            generically — SK_BLE renders the uppercase colon-MAC "AA:BB:CC:DD:EE:FF", the
+            exact string the BLE Listener publishes, so a Govee carried from a Wi-Fi
+            Listener to a LoRa node keeps one stream. stampProvenance() now reads the model
+            string the SK_BLE roster carries (e.g. "Govee"/"H5075") instead of a generic
+            label. This gateway stays Apache-2.0 (no Theengs here); the GPL is only in the
+            field node's -ble image. Codebook temperature/humidity/battery (codes 1/2/7)
+            carry the readings — no codebook change.
      1.1.5  Core 1.2.2: a pod that reports no signal level no longer reaches the
             endpoint as rssi -1 (the pod port passed -1 for "unset"; the core's
             "no level" is oat::NO_RSSI and the line output now omits it). Text
@@ -71,8 +82,8 @@
 #include <oat_lora_screen.h>
 
 #define TIER        "oat-lora-gateway"
-#define FW_SEMVER   "1.1.5"
-#define FW_VERSION  "OAT-LoRa-Gateway/1.1.5"
+#define FW_SEMVER   "1.2.0"
+#define FW_VERSION  "OAT-LoRa-Gateway/1.2.0"
 #define NVS_NS      "oatlgw"
 
 // Table sizes. The campus defaults (32 nodes x 40 sensors, 96 slots) fit the S3;
@@ -165,13 +176,25 @@ static SubEntry* subFor(Unit& u, uint8_t subId, bool create) {
   SubEntry& s = u.subs[freeIdx]; s.used = true; s.subId = subId; s.kind = 0; s.slot = -1; s.streamId[0] = 0;
   return &s;
 }
-static void stampProvenance(int slot, uint8_t kind) {
+// id/idLen are the roster entry's raw bytes (for SK_BLE's trailing model string); pass
+// nullptr/0 from callers that have none. No default args — the Arduino prototype
+// generator can duplicate them into a conflicting forward declaration.
+static void stampProvenance(int slot, uint8_t kind, const uint8_t* id, uint8_t idLen) {
   switch (kind) {
     case SK_DS18B20: oatcore::slotMeta(slot, "Analog Devices", "DS18B20"); break;
     case SK_SHT30:   oatcore::slotMeta(slot, "Sensirion", "SHT30"); break;
     case SK_ANALOG:  oatcore::slotMeta(slot, "", "ADC"); break;
     case SK_NODE:    oatcore::slotMeta(slot, "Heltec", "LoRa field node"); break;
     case SK_SERIAL:  oatcore::slotMeta(slot, "", "serial pod"); break;
+    case SK_BLE: {
+      // The SK_BLE roster id is 6 MAC bytes + an optional decoded model string (e.g.
+      // "H5075"). Stamp that model when it's present; a reboot restores the stream id
+      // but not the model bytes, so it re-stamps on the next live roster frame.
+      char model[24] = {0};
+      if (id && idLen > 6) { uint8_t m = (idLen - 6 < (uint8_t)(sizeof(model) - 1)) ? (uint8_t)(idLen - 6) : (uint8_t)(sizeof(model) - 1); memcpy(model, id + 6, m); model[m] = 0; }
+      oatcore::slotMeta(slot, "", model[0] ? model : "BLE sensor");
+      break;
+    }
   }
 }
 
@@ -227,7 +250,7 @@ static void fileRoster(Unit& u, const uint8_t* d, size_t n, const Header& h) {
     strncpy(s->streamId, sid, sizeof(s->streamId) - 1); s->streamId[sizeof(s->streamId) - 1] = 0;
     s->kind = kind;
     s->slot = oatcore::slotFor(s->streamId, s->streamId);
-    if (s->slot >= 0) stampProvenance(s->slot, kind);
+    if (s->slot >= 0) stampProvenance(s->slot, kind, id, idLen);   // id carries SK_BLE's model string
   });
   rosterSave(u);
 }
@@ -258,7 +281,7 @@ static void handleFrame(const uint8_t* d, size_t n) {
   Unit& u = *up;
   // The node's own stream needs no roster: its id IS the unit id, always.
   { SubEntry* node = subFor(u, 0, true);
-    if (node && node->slot < 0) { snprintf(node->streamId, sizeof(node->streamId), "%08lx", (unsigned long)u.id); node->kind = SK_NODE; node->slot = oatcore::slotFor(node->streamId, node->streamId); if (node->slot >= 0) stampProvenance(node->slot, SK_NODE); } }
+    if (node && node->slot < 0) { snprintf(node->streamId, sizeof(node->streamId), "%08lx", (unsigned long)u.id); node->kind = SK_NODE; node->slot = oatcore::slotFor(node->streamId, node->streamId); if (node->slot >= 0) stampProvenance(node->slot, SK_NODE, nullptr, 0); } }
   if (u.haveSeq) { uint8_t gap = (uint8_t)(h.seq - u.lastSeq); if (gap > 1 && gap < 128) u.lost += gap - 1; }
   u.lastSeq = h.seq; u.haveSeq = true;
   u.lastSeenMs = millis(); u.frames++; u.gone = false;
@@ -293,7 +316,7 @@ static void reclaimIfBack(Unit& u) {
     SubEntry& s = u.subs[j];
     if (!s.used || !s.streamId[0]) continue;
     s.slot = oatcore::slotFor(s.streamId, s.streamId);
-    if (s.slot >= 0) stampProvenance(s.slot, s.kind);
+    if (s.slot >= 0) stampProvenance(s.slot, s.kind, nullptr, 0);   // model bytes not retained across a slot release; re-stamped on the next live roster
   }
 }
 

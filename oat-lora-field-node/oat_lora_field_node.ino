@@ -1,5 +1,5 @@
 /* =============================================================================
-   OAT LoRa Field Node  —  v1.3.0
+   OAT LoRa Field Node  —  v1.4.0
    OpenAgricultureTechnology.com  ·  the Sketch Library (Collect layer)
    -----------------------------------------------------------------------------
    An ESP32 with a LoRa radio (Heltec WiFi LoRa 32 V2 or V3) reads the sensors
@@ -15,6 +15,10 @@
      photoresistor                one ADC pin, as light level 0-100 %
      capacitive soil probes       up to 8 ADC pins, as soil moisture 0-100 % plus raw mV
      its own battery              volts + a rough %, if a battery is fitted
+     BLE sensors (v1.4.0)         Govee / GoveeLife and the rest of the Theengs catalogue,
+                                  heard over Bluetooth and relayed under their own MAC — so a
+                                  cooler with no Wi-Fi uses the same Govees as every other farm,
+                                  no soldering. `set ble off` to disable the scan.
 
    WHAT IT SENDS (see lib/oat_lora/oat_lora_frame.h — the whole over-air contract)
      A ROSTER frame at boot and every 5th cycle: sub-id -> hardware id, so the
@@ -34,6 +38,25 @@
    the gateway holds the hardware-to-place map, where it survives a reflash.
 
    CHANGELOG
+     1.4.0  BLE RELAY. The node now also hears Bluetooth sensors (Govee H5075, GoveeLife
+            fridge thermometers, and the rest of the Theengs catalogue) on a passive NimBLE
+            scan and carries each one over LoRa under its OWN MAC — the exact stream id the
+            BLE Listener publishes (new frame SensorKind SK_BLE renders "AA:BB:..:FF"), so a
+            sensor moved between a Wi-Fi BLE-Listener and this node keeps ONE series. The
+            scan + Theengs decode are the BLE Listener's; the adverts fold into a per-sensor
+            window (the pod port's model) and encode ONE reading per measurand per cadence,
+            so a chatty Govee costs the radio the same as a wired probe. temperature/humidity/
+            battery already have codebook codes, so nothing was added there and the gateway
+            needs only a provenance line. Console: `ble on|off` + `set blemacs <csv>`
+            (allow-list); `status` lists each BLE device (MAC, model, RSSI, last-seen,
+            values) + the unmapped keys; the OLED shows a `ble` count beside the probes.
+            OPT-IN build: Theengs Decoder is GPL-family, so
+            the BLE code + its libraries are compiled ONLY in the new `-ble` PlatformIO envs
+            (-DOAT_LORA_BLE); the DEFAULT images stay Theengs-free and Apache-2.0 (see the
+            README License note). ESP32-S3 boards (V3/V4) only, for the memory headroom. The
+            farm-kit reason this exists: a cooler with no Wi-Fi. NOT yet bench-tested: no BLE
+            reading has crossed the air to the endpoint, so the -ble Boards row stays "untested"
+            (the stream-id round-trip is host-verified; the wired DS18B20/SHT-30 path unchanged).
      1.3.0  Per-probe soil calibration, shared with the Soil-Moisture Node through
             lib/oat_soil: one dry/wet pair PER PIN, captured live at the bench
             (`set cal 3 dry`, `set cal 3 wet`) or typed (`set cal 3 2876 1232`),
@@ -85,9 +108,18 @@
 #include <oat_lora_frame.h>
 #include <oat_lora_radio.h>
 #include <oat_lora_screen.h>
+// BLE relay (v1.4.0) — OPT-IN, compiled only in the -ble envs (-DOAT_LORA_BLE). Theengs
+// Decoder is GPL-family, so linking it puts GPL obligations on the image; the DEFAULT
+// field-node images stay Theengs-free and Apache-2.0. The -ble images carry the same
+// plain GPL note the BLE Listener has. See README + platformio.ini.
+#if defined(OAT_LORA_BLE)
+#include <NimBLEDevice.h>
+#include <ArduinoJson.h>
+#include <decoder.h>
+#endif
 
-#define FW_SEMVER   "1.3.0"
-#define FW_VERSION  "OAT-LoRa-Field-Node/1.3.0"
+#define FW_SEMVER   "1.4.0"
+#define FW_VERSION  "OAT-LoRa-Field-Node/1.4.0"
 #define NVS_NS      "oatlfn"
 
 #define MAX_DS      16
@@ -100,6 +132,15 @@
 #define MAX_PODS    32
 #define MAX_POD_MEAS 8
 #define POD_ID_LEN  24
+#define SUB_BLE0    96     // 96..111 BLE streams (Govee &c.), allocated first-seen
+#define MAX_BLES    16     // tracked BLE sensors (bounded by design, like the Listener)
+#define BLE_MODEL_MAX 16   // decoded model string carried after the MAC for gateway provenance
+#define MAX_BLE_MEAS 6     // measurands windowed per BLE sensor (temp, humidity, battery, ...)
+#define BLE_SCAN_MS 5000   // NimBLE scan window; onScanEnd restarts for continuous coverage
+#define BLE_GONE_MS (10UL * 60UL * 1000UL)   // a BLE sensor silent this long frees its slot
+#define BLE_QUEUE_LEN 48   // raw adverts buffered between worker wakeups
+#define BLE_RAW_MAX 31     // mfg / service data cap handed to the decoder
+#define BLE_DECODE_STACK 8192   // Theengs + ArduinoJson are stack-hungry
 #define ADC_FLOOR_MV 150   // below this a declared analog pin is a wire off, not a reading
 
 using namespace oatlora;
@@ -108,6 +149,15 @@ using namespace oatlora;
 // Arduino builder inserts its auto-generated prototypes there.
 struct PodMeas { uint8_t code; uint8_t kind; double sum; double last; uint32_t n; };
 struct PodStream { bool used; char sid[POD_ID_LEN + 1]; uint8_t sub; PodMeas m[MAX_POD_MEAS]; char brand[16]; char model[20]; int rssi; unsigned long lastMs; uint32_t lines; };
+// A BLE sensor heard over the air: its MAC IS its stream id, and its chatty adverts
+// fold into a per-measurand window (mean/last/sum) encoded once per cadence — the pod
+// port's model, so the radio carries one reading per cycle, not every advert.
+#if defined(OAT_LORA_BLE)
+struct BleMeas { uint8_t code; uint8_t kind; double sum; double last; uint32_t n; };
+struct BleStream { bool used; bool gone; uint8_t mac[6]; char macStr[18]; uint8_t sub; BleMeas m[MAX_BLE_MEAS]; char brand[16]; char model[20]; int rssi; unsigned long lastMs; uint32_t adverts; };
+// A raw advert copied out of the NimBLE host-task callback (POD: rides the queue by value).
+struct RawAdv { char mac[18]; char name[28]; uint8_t mfg[BLE_RAW_MAX]; uint8_t mfgLen; uint8_t svc[BLE_RAW_MAX]; uint8_t svcLen; char svcUuid[40]; int rssi; };
+#endif
 
 // ---------------------------------------------------------------------------
 // Config — every knob a person may need to turn, persisted in NVS.
@@ -130,6 +180,8 @@ struct Config {
   int      podRx     = DEF_POD_RX;          // the serial pod port; -1 disables
   int      podTx     = DEF_POD_TX;
   bool     lineout   = true;                // print this node's own readings as oat-line on USB
+  bool     ble       = true;                // scan for BLE sensors (Govee &c.) and relay them
+  String   bleAllow  = "";                  // optional MAC allow-list (csv); "" = real sensors only
 } cfg;
 static Preferences prefs;
 
@@ -157,6 +209,8 @@ static void loadConfig() {
   if (K("podrx"))    cfg.podRx    = prefs.getInt("podrx", cfg.podRx);
   if (K("podtx"))    cfg.podTx    = prefs.getInt("podtx", cfg.podTx);
   if (K("lineout"))  cfg.lineout  = prefs.getBool("lineout", cfg.lineout);
+  if (K("ble"))      cfg.ble      = prefs.getBool("ble", cfg.ble);
+  if (K("blemacs"))  cfg.bleAllow = prefs.getString("blemacs", cfg.bleAllow);
   #undef K
   prefs.end();
   if (cfg.cadence < 60) cfg.cadence = 60;
@@ -170,6 +224,7 @@ static void saveConfig() {
   prefs.putString("soilcal", cfg.soilCal);
   prefs.putInt("battpin", cfg.battPin); prefs.putInt("battctrl", cfg.battCtrl);
   prefs.putInt("podrx", cfg.podRx); prefs.putInt("podtx", cfg.podTx); prefs.putBool("lineout", cfg.lineout);
+  prefs.putBool("ble", cfg.ble); prefs.putString("blemacs", cfg.bleAllow);
   prefs.end();
 }
 static RadioPlan planFromConfig() {
@@ -407,6 +462,211 @@ static void podPoll() {
   }
 }
 
+#if defined(OAT_LORA_BLE)
+// ===========================================================================
+// BLE relay. This node is a Govee with a longer antenna — and now a Govee listener.
+// A passive NimBLE scan hears the farm-kit Bluetooth sensors; Theengs decodes them
+// (the BLE Listener's decode); each value folds into a per-measurand window keyed by
+// the sensor's MAC. At the cadence, sendData() encodes ONE value per measurand per
+// sensor, so the chatty adverts never flood the radio. The MAC rides the roster under
+// SK_BLE, so the gateway renders the SAME stream id the BLE Listener publishes and a
+// sensor moved between the two keeps one series. Inert when `set ble off`.
+// ===========================================================================
+static BleStream bles[MAX_BLES];
+static SemaphoreHandle_t bleMutex = nullptr;
+static QueueHandle_t bleQueue = nullptr;
+static TaskHandle_t  g_bleTask = nullptr;
+static bool g_bleOn = false;
+static volatile uint32_t g_bleSeen = 0, g_bleDecoded = 0, g_bleMatched = 0;
+
+// Decoder values the radio can't carry — a key the dictionary doesn't map, or one it
+// maps to a measurement with no codebook code (pm25, tvoc, co2 is coded but these are
+// not). Counted and listed on `status` so they can be promoted to a codebook row WITH
+// MARK (codes are never renumbered). Single writer (the decode worker); readers print.
+static char g_bleUnmapped[120] = {0};
+static volatile uint32_t g_bleUnmappedCount = 0;
+static void bleNoteUnmapped(const char* key) {
+  g_bleUnmappedCount++;
+  if (!key || !key[0] || strstr(g_bleUnmapped, key)) return;
+  size_t len = strlen(g_bleUnmapped);
+  if (len + strlen(key) + 2 >= sizeof(g_bleUnmapped)) return;   // full — stop noting new keys
+  if (len) strcat(g_bleUnmapped, ",");
+  strcat(g_bleUnmapped, key);
+}
+
+static inline void bleLock()   { if (bleMutex) xSemaphoreTake(bleMutex, portMAX_DELAY); }
+static inline void bleUnlock() { if (bleMutex) xSemaphoreGive(bleMutex); }
+
+static String bleToHex(const uint8_t* d, size_t n) {
+  static const char* H = "0123456789abcdef";
+  String s; s.reserve(n * 2);
+  for (size_t i = 0; i < n; i++) { s += H[d[i] >> 4]; s += H[d[i] & 0x0F]; }
+  return s;
+}
+// "AA:BB:CC:DD:EE:FF" (any case) -> 6 bytes in print order. False if malformed.
+static int bleNyb(char c) { if (c >= '0' && c <= '9') return c - '0'; c |= 0x20; if (c >= 'a' && c <= 'f') return c - 'a' + 10; return -1; }
+static bool parseMac(const char* s, uint8_t out[6]) {
+  int b = 0, i = 0;
+  while (s[i] && b < 6) {
+    if (s[i] == ':') { i++; continue; }
+    int hi = bleNyb(s[i]); if (hi < 0) return false;
+    int lo = bleNyb(s[i + 1]); if (lo < 0) return false;
+    out[b++] = (uint8_t)((hi << 4) | lo); i += 2;
+  }
+  return b == 6;
+}
+static bool bleAllowed(const char* macUp) {
+  if (cfg.bleAllow.length() == 0) return true;      // no list = real sensors only (the decode gate)
+  String hay = cfg.bleAllow; hay.toUpperCase();
+  return hay.indexOf(macUp) >= 0;
+}
+
+// Fold one measurand of one BLE sensor into its window (decode-worker context).
+static void bleFold(const char* macUp, const uint8_t mac6[6], const char* brand, const char* model,
+                    uint8_t code, uint8_t kind, double v, int rssi) {
+  bleLock();
+  int d = -1, freeSlot = -1;
+  for (int i = 0; i < MAX_BLES; i++) {
+    if (bles[i].used && !strcmp(bles[i].macStr, macUp)) { d = i; break; }
+    if (!bles[i].used && freeSlot < 0) freeSlot = i;
+  }
+  if (d < 0) d = freeSlot;
+  if (d < 0) { bleUnlock(); return; }               // table full: bounded by design
+  BleStream& s = bles[d];
+  if (!s.used) { memset(&s, 0, sizeof(s)); s.used = true; strncpy(s.macStr, macUp, sizeof(s.macStr) - 1); memcpy(s.mac, mac6, 6); s.sub = SUB_BLE0 + d; }
+  s.gone = false; s.lastMs = millis(); s.rssi = rssi; s.adverts++;
+  if (brand && brand[0]) strncpy(s.brand, brand, sizeof(s.brand) - 1);
+  if (model && model[0]) strncpy(s.model, model, sizeof(s.model) - 1);
+  BleMeas* m = nullptr;
+  for (int i = 0; i < MAX_BLE_MEAS; i++) if (s.m[i].n && s.m[i].code == code) { m = &s.m[i]; break; }
+  if (!m) for (int i = 0; i < MAX_BLE_MEAS; i++) if (!s.m[i].n && !s.m[i].code) { m = &s.m[i]; break; }
+  if (!m) for (int i = 0; i < MAX_BLE_MEAS; i++) if (!s.m[i].n) { m = &s.m[i]; break; }
+  if (m) { if (m->code != code) { m->code = code; m->sum = 0; m->n = 0; } m->kind = kind; m->sum += v; m->last = v; m->n++; }
+  bleUnlock();
+}
+
+// Decode worker — one reused decoder + JsonDocument, the BLE Listener's path. Each
+// decoder key maps to a canonical measurand, then to a codebook code; a key with no
+// code (nothing the radio can carry) is skipped — temperature/humidity/battery all have one.
+static void bleDecodeWorker(void*) {
+  static RawAdv raw;
+  static TheengsDecoder decoder;
+  static JsonDocument in;
+  for (;;) {
+    if (xQueueReceive(bleQueue, &raw, portMAX_DELAY) != pdTRUE) continue;
+    vTaskDelay(1);                                   // yield per advert so the main loop never starves
+    in.clear();
+    String macUp = String(raw.mac); macUp.toUpperCase();
+    in["id"] = macUp;
+    if (raw.name[0]) in["name"] = raw.name;
+    bool haveData = false;
+    if (raw.mfgLen) { in["manufacturerdata"] = bleToHex(raw.mfg, raw.mfgLen); haveData = true; }
+    if (raw.svcLen) { in["servicedata"] = bleToHex(raw.svc, raw.svcLen); if (raw.svcUuid[0]) in["servicedatauuid"] = raw.svcUuid; haveData = true; }
+    if (!haveData) continue;
+    g_bleDecoded++;
+    JsonObject inObj = in.as<JsonObject>();
+    decoder.decodeBLEJson(inObj);
+    if (in["model"].isNull() && in["brand"].isNull()) continue;   // not a sensor Theengs knows
+    g_bleMatched++;
+
+    // The BLE Listener's "real sensors only" gate. With no allow-list, report a device
+    // ONLY if it emits a known PHYSICAL measurand (continuous/gauge/cumulative) — this
+    // drops a farm's neighbours' phones, trackers and door/motion/presence beacons
+    // before they ever cost a LoRa frame. The allow-list is the opt-in: a listed MAC is
+    // reported in full (including state-only devices).
+    if (cfg.bleAllow.length() > 0) {
+      if (!bleAllowed(macUp.c_str())) continue;      // allow-list = hard filter
+    } else {
+      bool hasPhysical = false;
+      for (JsonPair kv : inObj) {
+        const char* k = kv.key().c_str();
+        if (oat::isMetaKey(k)) continue;
+        JsonVariant vv = kv.value();
+        if (vv.isNull() || vv.is<const char*>() || vv.is<JsonObject>() || vv.is<JsonArray>()) continue;
+        oat::Measurand m2;
+        if (oat::lookupMeasurand(k, m2) && (m2.kind == oat::KIND_CONTINUOUS || m2.kind == oat::KIND_GAUGE || m2.kind == oat::KIND_CUMULATIVE)) { hasPhysical = true; break; }
+      }
+      if (!hasPhysical) continue;                    // no known physical measurement -> ignore
+    }
+
+    const char* brand = in["brand"].isNull() ? "" : in["brand"].as<const char*>();
+    const char* model = in["model"].isNull() ? "" : in["model"].as<const char*>();
+    uint8_t mac6[6];
+    if (!parseMac(macUp.c_str(), mac6)) continue;    // a rotating/odd address we can't roster as 6 bytes
+
+    // Harvest each numeric measurand the device emitted that the radio can carry (has a
+    // codebook code). A device with none (a phone, a tracker) folds nothing -> no stream.
+    for (JsonPair kv : inObj) {
+      const char* key = kv.key().c_str();
+      if (oat::isMetaKey(key)) continue;
+      JsonVariant vv = kv.value();
+      if (vv.isNull() || vv.is<const char*>() || vv.is<JsonObject>() || vv.is<JsonArray>()) continue;  // numeric only
+      oat::Measurand md;
+      if (!oat::lookupMeasurand(key, md)) { bleNoteUnmapped(key); continue; }   // Theengs key we don't map
+      const Code* c = codeForMeasurement(md.measurement);
+      if (!c) { bleNoteUnmapped(key); continue; }                               // mapped, but no over-air code
+      double val = vv.is<bool>() ? (vv.as<bool>() ? 1.0 : 0.0) : vv.as<double>();
+      bleFold(macUp.c_str(), mac6, brand, model, c->code, c->kind, oat::applyXform(md.xform, val), raw.rssi);
+    }
+  }
+}
+
+class BleScanCallbacks : public NimBLEScanCallbacks {    // NimBLE 2.x
+  void onResult(const NimBLEAdvertisedDevice* dev) override {
+    // Heavy work is forbidden here (NimBLE host task): copy to a POD and queue it.
+    RawAdv raw; memset(&raw, 0, sizeof(raw));
+    strncpy(raw.mac, dev->getAddress().toString().c_str(), sizeof(raw.mac) - 1);
+    if (dev->haveName()) strncpy(raw.name, dev->getName().c_str(), sizeof(raw.name) - 1);
+    std::string md = dev->getManufacturerData();
+    if (md.size()) { raw.mfgLen = md.size() > BLE_RAW_MAX ? BLE_RAW_MAX : md.size(); memcpy(raw.mfg, md.data(), raw.mfgLen); }
+    if (dev->getServiceDataCount() > 0) {
+      std::string sd = dev->getServiceData(0);
+      if (sd.size()) { raw.svcLen = sd.size() > BLE_RAW_MAX ? BLE_RAW_MAX : sd.size(); memcpy(raw.svc, sd.data(), raw.svcLen);
+                       strncpy(raw.svcUuid, dev->getServiceDataUUID(0).toString().c_str(), sizeof(raw.svcUuid) - 1); }
+    }
+    if (!raw.mfgLen && !raw.svcLen) return;
+    raw.rssi = dev->getRSSI();
+    g_bleSeen++;
+    if (bleQueue) xQueueSend(bleQueue, &raw, 0);     // 0 = never block the host task
+  }
+  void onScanEnd(const NimBLEScanResults&, int) override {
+    NimBLEDevice::getScan()->start(BLE_SCAN_MS, false, true);   // continuous coverage
+  }
+} bleScanCallbacks;
+
+// Start BLE once at boot when enabled. NimBLE init/deinit mid-run is fragile, so a
+// change to `ble` takes effect on reboot (setKey says so).
+static void bleBegin() {
+  if (g_bleOn || !cfg.ble) return;
+  bleMutex = xSemaphoreCreateMutex();
+  bleQueue = xQueueCreate(BLE_QUEUE_LEN, sizeof(RawAdv));
+#if CONFIG_FREERTOS_UNICORE
+  xTaskCreate(bleDecodeWorker, "oat_ble", BLE_DECODE_STACK, nullptr, 1, &g_bleTask);
+#else
+  xTaskCreatePinnedToCore(bleDecodeWorker, "oat_ble", BLE_DECODE_STACK, nullptr, 1, &g_bleTask, 1);
+#endif
+  NimBLEDevice::init("");
+  NimBLEScan* scan = NimBLEDevice::getScan();
+  scan->setScanCallbacks(&bleScanCallbacks);
+  scan->setActiveScan(false);                        // PASSIVE: the sensors broadcast
+  scan->setMaxResults(0);
+  scan->start(BLE_SCAN_MS, false, true);
+  g_bleOn = true;
+}
+
+// A BLE sensor silent past BLE_GONE_MS frees its slot (and drops off the roster); the
+// same MAC heard again re-files under the same stream id, so its series is continuous.
+static void bleSweep() {
+  if (!g_bleOn) return;
+  static unsigned long last = 0;
+  if (millis() - last < 5000) return;
+  last = millis();
+  bleLock();
+  for (int i = 0; i < MAX_BLES; i++) { BleStream& s = bles[i]; if (!s.used) continue; if (millis() - s.lastMs > BLE_GONE_MS) { s.used = false; s.gone = true; } }
+  bleUnlock();
+}
+#endif  // OAT_LORA_BLE
+
 // ---------------------------------------------------------------------------
 // Frames
 // ---------------------------------------------------------------------------
@@ -448,6 +708,24 @@ static void sendRoster() {
     if (!pods[i].used) continue;
     rosterAdd(pods[i].sub, SK_SERIAL, (const uint8_t*)pods[i].sid, (uint8_t)strlen(pods[i].sid));
   }
+#if defined(OAT_LORA_BLE)
+  // BLE sensors: snapshot (sub, MAC, model) under the lock, then roster outside it
+  // (rosterAdd can send a frame when full — never hold the lock across a radio send).
+  // The roster id is the 6 MAC bytes + the decoded model string (bounded), so the
+  // gateway can stamp real provenance ("H5075") while the stream id stays the MAC.
+  static struct { uint8_t sub; uint8_t mac[6]; char model[BLE_MODEL_MAX + 1]; } bleRost[MAX_BLES];
+  int nbr = 0;
+  bleLock();
+  for (int i = 0; i < MAX_BLES; i++) if (bles[i].used) { bleRost[nbr].sub = bles[i].sub; memcpy(bleRost[nbr].mac, bles[i].mac, 6); strncpy(bleRost[nbr].model, bles[i].model, BLE_MODEL_MAX); bleRost[nbr].model[BLE_MODEL_MAX] = 0; nbr++; }
+  bleUnlock();
+  for (int i = 0; i < nbr; i++) {
+    uint8_t id[6 + BLE_MODEL_MAX];
+    memcpy(id, bleRost[i].mac, 6);
+    uint8_t ml = (uint8_t)strnlen(bleRost[i].model, BLE_MODEL_MAX);
+    memcpy(id + 6, bleRost[i].model, ml);
+    rosterAdd(bleRost[i].sub, SK_BLE, id, (uint8_t)(6 + ml));
+  }
+#endif  // OAT_LORA_BLE
   sendFrame();
   delay(150 + (esp_random() % 200));   // let the gateway file the roster before data lands
 }
@@ -479,6 +757,24 @@ static void sendData() {
       m.sum = 0; m.n = 0;
     }
   }
+#if defined(OAT_LORA_BLE)
+  // BLE sensors: snapshot each window by its kind and clear it, under the lock; then
+  // encode outside the lock (addOrFlush may send a frame, which must not hold it).
+  static struct { uint8_t sub; uint8_t code; double v; } blePend[MAX_BLES * MAX_BLE_MEAS];
+  int nbp = 0;
+  bleLock();
+  for (int i = 0; i < MAX_BLES; i++) {
+    BleStream& b = bles[i]; if (!b.used) continue;
+    for (int j = 0; j < MAX_BLE_MEAS; j++) {
+      BleMeas& m = b.m[j]; if (!m.n) continue;
+      double v = (m.kind == oat::KIND_CONTINUOUS) ? m.sum / m.n : (m.kind == oat::KIND_EVENT ? m.sum : m.last);
+      blePend[nbp].sub = b.sub; blePend[nbp].code = m.code; blePend[nbp].v = v; nbp++;
+      m.sum = 0; m.n = 0;
+    }
+  }
+  bleUnlock();
+  for (int i = 0; i < nbp; i++) addOrFlush(blePend[i].sub, blePend[i].code, blePend[i].v);
+#endif  // OAT_LORA_BLE
   if (fb.count()) sendFrame();
   if (cfg.lineout) printLines();
 }
@@ -518,7 +814,13 @@ static void drawScreen() {
   snprintf(b, sizeof(b), "OAT node %08lx", (unsigned long)g_unitId); L[0] = b;
   snprintf(b, sizeof(b), "%.1f SF%u bw%.0f %s", cfg.freq, cfg.sf, cfg.bw, radio.lastState == RADIOLIB_ERR_NONE ? "ok" : "RADIO ERR"); L[1] = b;
   int nsht = (shts[0].present ? 1 : 0) + (shts[1].present ? 1 : 0);
-  snprintf(b, sizeof(b), "ds%d sht%d adc%d pod%d", dsCount, nsht, soilCount + (cfg.lightPin >= 0 ? 1 : 0), podCount); L[2] = b;
+  int nadc = soilCount + (cfg.lightPin >= 0 ? 1 : 0);
+#if defined(OAT_LORA_BLE)
+  int nble = 0; bleLock(); for (int i = 0; i < MAX_BLES; i++) if (bles[i].used) nble++; bleUnlock();
+  snprintf(b, sizeof(b), "ds%d sht%d adc%d pod%d ble%d", dsCount, nsht, nadc, podCount, nble); L[2] = b;
+#else
+  snprintf(b, sizeof(b), "ds%d sht%d adc%d pod%d", dsCount, nsht, nadc, podCount); L[2] = b;
+#endif
   if (g_lastTxMs) snprintf(b, sizeof(b), "tx #%u %s ago %s", g_lastTxSeq, ago(g_lastTxMs).c_str(), g_lastTxOk ? "ok" : "FAIL");
   else snprintf(b, sizeof(b), "tx: none yet");
   L[3] = b;
@@ -564,17 +866,55 @@ static void printStatus() {
   for (int i = 0; i < MAX_PODS; i++) if (pods[i].used) {
     Serial.printf("  sub %u %s %s%s%s rssi=%d last=%lus lines=%lu\n", pods[i].sub, pods[i].sid, pods[i].brand, pods[i].model[0] ? " " : "", pods[i].model, pods[i].rssi, (millis() - pods[i].lastMs) / 1000, (unsigned long)pods[i].lines);
   }
+#if defined(OAT_LORA_BLE)
+  bleLock();
+  int nble = 0; for (int i = 0; i < MAX_BLES; i++) if (bles[i].used) nble++;
+  Serial.printf("ble: %s%s, %d sensor(s), adverts seen %lu decoded %lu matched %lu\n",
+                g_bleOn ? "scanning" : (cfg.ble ? "enabled (starts at boot)" : "off"),
+                cfg.bleAllow.length() ? " [allow-list]" : "", nble,
+                (unsigned long)g_bleSeen, (unsigned long)g_bleDecoded, (unsigned long)g_bleMatched);
+  for (int i = 0; i < MAX_BLES; i++) if (bles[i].used) {
+    BleStream& s = bles[i];
+    // the latest value per measurand (m.last survives the per-cadence window clear)
+    char vals[100] = {0};
+    for (int j = 0; j < MAX_BLE_MEAS; j++) {
+      if (!s.m[j].code) continue;
+      const Code* c = codeFor(s.m[j].code);
+      if (!c) continue;
+      char one[30];
+      snprintf(one, sizeof(one), " %s=%.2f%s", c->measurement, s.m[j].last, c->unit);
+      if (strlen(vals) + strlen(one) < sizeof(vals) - 1) strcat(vals, one);
+    }
+    Serial.printf("  sub %u %s %s%s%s rssi=%d last=%lus adv=%lu%s\n", s.sub, s.macStr, s.brand, s.model[0] ? " " : "", s.model, s.rssi, (millis() - s.lastMs) / 1000, (unsigned long)s.adverts, vals);
+  }
+  bleUnlock();
+  if (g_bleUnmappedCount) Serial.printf("  ble values with no over-air code (not sent) %lu: %s (promote a codebook row with Mark)\n", (unsigned long)g_bleUnmappedCount, g_bleUnmapped);
+  // Memory, so a soak test can watch for a leak or stack exhaustion (the BLE Listener's
+  // status pattern): free heap + its lowest-ever, and the decode worker's stack headroom.
+  if (g_bleTask)
+    Serial.printf("  ble heap %u KB (min %u KB) \xc2\xb7 decode stack headroom %u of %u B\n",
+                  (unsigned)(ESP.getFreeHeap() / 1024), (unsigned)(ESP.getMinFreeHeap() / 1024),
+                  (unsigned)uxTaskGetStackHighWaterMark(g_bleTask), (unsigned)BLE_DECODE_STACK);
+  else
+    Serial.printf("  ble heap %u KB (min %u KB)\n", (unsigned)(ESP.getFreeHeap() / 1024), (unsigned)(ESP.getMinFreeHeap() / 1024));
+#endif  // OAT_LORA_BLE
   if (lightMv < 0 && !soilCount) Serial.printf("analog: none declared (suggested pins on this board: light %d, soil %s)\n", SUG_LIGHT_PIN, SUG_SOIL_PINS);
 }
 static void printHelp() {
   Serial.println("commands: help | status | show | set <key> <value> | scan | read | tx | roster | reboot | factory");
   Serial.println("keys: cadence(s) freq(MHz) bw(kHz) sf sync(hex) power(dBm) dspin sda scl lightpin soilpins(csv) cal battpin battctrl podrx podtx lineout(on|off)");
+#if defined(OAT_LORA_BLE)
+  Serial.println("ble: `ble on|off` (reboot to apply) | set blemacs <csv of MACs> (allow-list; empty = real sensors only)");
+#endif
   Serial.println("soil calibration, per probe, at the bench: set cal <pin> dry | set cal <pin> wet | set cal <pin> clear | set cal <pin> <dryMv> <wetMv>; no calibration = raw millivolts only");
   Serial.println("the radio keys must match the gateway; -1 disables a pin; analog pins are declared, never guessed");
 }
 static void printShow() {
   Serial.printf("cadence=%u freq=%.1f bw=%.0f sf=%u sync=0x%02x power=%d dspin=%d sda=%d scl=%d lightpin=%d soilpins=%s cal=%s battpin=%d battctrl=%d podrx=%d podtx=%d lineout=%s\n",
                 cfg.cadence, cfg.freq, cfg.bw, cfg.sf, cfg.sync, cfg.power, cfg.dsPin, cfg.sda, cfg.scl, cfg.lightPin, cfg.soilPins.c_str(), cfg.soilCal.length() ? cfg.soilCal.c_str() : "-", cfg.battPin, cfg.battCtrl, cfg.podRx, cfg.podTx, cfg.lineout ? "on" : "off");
+#if defined(OAT_LORA_BLE)
+  Serial.printf("ble=%s blemacs=%s\n", cfg.ble ? "on" : "off", cfg.bleAllow.length() ? cfg.bleAllow.c_str() : "-");
+#endif
 }
 static bool setKey(const String& k, const String& v) {
   bool radioChanged = false, pinsChanged = false;
@@ -600,6 +940,9 @@ static bool setKey(const String& k, const String& v) {
   else if (k == "podrx")    { cfg.podRx = v.toInt(); saveConfig(); podBegin(); Serial.println(g_podOn ? "pod port open" : "pod port off"); return true; }
   else if (k == "podtx")    { cfg.podTx = v.toInt(); saveConfig(); podBegin(); return true; }
   else if (k == "lineout")  { cfg.lineout = (v == "on" || v == "1" || v == "true"); }
+#if defined(OAT_LORA_BLE)
+  else if (k == "blemacs")  { cfg.bleAllow = v; cfg.bleAllow.trim(); saveConfig(); Serial.printf("ble allow-list: %s\n", cfg.bleAllow.length() ? cfg.bleAllow.c_str() : "(none — real sensors only)"); return true; }   // applied live by the scanner; `ble on|off` is its own command
+#endif
   else { Serial.println("unknown key; `help` lists them"); return false; }
   saveConfig();
   if (radioChanged) { bool ok = radio.begin(planFromConfig()); Serial.printf("radio re-init: %s\n", Radio::stateName(radio.lastState)); (void)ok; }
@@ -621,6 +964,9 @@ static void console() {
       else if (cmd == "status")  printStatus();
       else if (cmd == "show")    printShow();
       else if (cmd == "set")     { int s2 = rest.indexOf(' '); if (s2 < 0) Serial.println("set <key> <value>"); else setKey(rest.substring(0, s2), rest.substring(s2 + 1)); }
+#if defined(OAT_LORA_BLE)
+      else if (cmd == "ble")     { cfg.ble = (rest == "on" || rest == "1" || rest == "true"); saveConfig(); Serial.println(cfg.ble ? "ble on — reboot to start scanning" : "ble off — reboot to stop scanning"); }
+#endif
       else if (cmd == "scan")    { sensorsBegin(); printStatus(); }
       else if (cmd == "read")    { sensorsRead(); printStatus(); }
       else if (cmd == "tx")      { sensorsRead(); sendData(); }
@@ -650,6 +996,10 @@ void setup() {
   sensorsBegin();
   podBegin();
   Serial.printf("[OAT] pod port %s (rx %d tx %d)\n", g_podOn ? "open" : "off", cfg.podRx, cfg.podTx);
+#if defined(OAT_LORA_BLE)
+  bleBegin();
+  Serial.printf("[OAT] ble %s%s\n", g_bleOn ? "scanning for sensors" : (cfg.ble ? "enabled" : "off"), cfg.bleAllow.length() ? " (allow-list set)" : "");
+#endif
   Serial.printf("[OAT] found %d ds18b20, sht30 %s%s, %d soil pin(s), light pin %d\n", dsCount, shts[0].present ? "0x44 " : "", shts[1].present ? "0x45" : "", soilCount, cfg.lightPin);
   Serial.println("[OAT] type `help` for the console");
   randomSeed(g_unitId ^ micros());
@@ -659,6 +1009,9 @@ void setup() {
 void loop() {
   console();
   podPoll();
+#if defined(OAT_LORA_BLE)
+  bleSweep();
+#endif
   unsigned long now = millis();
   static unsigned long lastDraw = 0;
   if (now - lastDraw > 2000) { lastDraw = now; drawScreen(); }

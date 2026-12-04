@@ -65,7 +65,12 @@ node's own setup page handles the rest. No IDE needed — or build from source
    node's one-byte sensor tags to full hardware ids. A **data** frame carries
    readings by tag. The gateway files each reading under the id the wired
    sketch for that part would have used — `ds18b20:<rom>`, `sht30:<serial>`,
-   `<node>:a<pin>` — so a probe moved from a Wi-Fi node keeps its series.
+   `<node>:a<pin>` — so a probe moved from a Wi-Fi node keeps its series. A field
+   node running the `-ble` build also relays **BLE sensors** (Govee &c.); the
+   gateway files those under the sensor's **MAC** — the same id the
+   [BLE Listener](../oat-ble-listener/) uses — so a Govee moved between a Wi-Fi
+   Listener and a LoRa node keeps one series too. No Theengs here: this gateway
+   stays Apache-2.0; the decode (and its GPL) live on the field node.
 4. On the gateway's own timer it pushes one signed batch of folded readings to
    your endpoint, exactly as every OAT gateway does.
 
