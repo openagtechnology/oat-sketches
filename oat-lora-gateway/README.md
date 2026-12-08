@@ -66,6 +66,12 @@ node's own setup page handles the rest. No IDE needed — or build from source
    readings by tag. The gateway files each reading under the id the wired
    sketch for that part would have used — `ds18b20:<rom>`, `sht30:<serial>`,
    `<node>:a<pin>` — so a probe moved from a Wi-Fi node keeps its series.
+   Streams a node hears or is cabled to (a pod line, a 433 MHz station, a
+   Bluetooth sensor from a node's BLE build) file under their own ids, with
+   their own signal and battery, never the LoRa link's. An **INFO** frame
+   (gateway 1.3.0, node 1.5.0) adds each one's brand, model and broadcast name,
+   and the node's firmware, shown in the node table. A sensor kind this gateway
+   does not know is counted and skipped, never filed under the node's own id.
 4. On the gateway's own timer it pushes one signed batch of folded readings to
    your endpoint, exactly as every OAT gateway does.
 
@@ -129,6 +135,8 @@ plus one stream per node carrying the gateway's measurement of that node:
 | `<node>:a<pin>` | `light_level` or `soil_moisture`, plus `analog_raw` | `%`, mV | mean |
 | `<pod stream>` | whatever a cabled pod printed, under its own id | as printed | by kind |
 | `<node>` | `rssi`, `snr`, `voltage`, `mains`, `uptime` | `dBm`, `dB`, `V`, —, `s` | last |
+| every stream (1.3.2) | `reporting`: 1 while readings arrive, 0 once when they stop | — | state |
+| a stream with a battery % (1.3.2) | `battery_low`: 1 at or under the `battlow` setting (20 % by default; 0 = off) | — | state |
 
 ```json
 {
@@ -156,9 +164,11 @@ so your endpoint cannot tell a LoRa probe from a wired one.
 - **The gateway names nothing.** Stream ids are hardware ids; your endpoint owns
   the hardware-to-place map, where it survives a reflash and can be edited
   without visiting the node.
-- **A silent node is an absence, not a frozen value.** Each node announces its
-  cadence in every frame. After three silent cadences the gateway releases that
-  node's streams; the next frame files straight back in.
+- **A silent sensor says so.** Each node announces its cadence in every frame.
+  A sensor that misses three of them (a Govee with a dead battery, a probe
+  pulled) sends `reporting` = 0 once; a silent node sends 0 on every stream and
+  its streams are released ten minutes later. The next frame files straight
+  back in, with `reporting` = 1 (1.3.2).
 - **Rosters survive a reboot.** Each node's tag-to-id map is kept in the
   gateway's flash, so a gateway restart does not go deaf for five node cycles
   waiting for the next roster. A node's own stream (its unit id) never needs one.
@@ -193,8 +203,9 @@ the firmware. A mast on the house or barn with the antenna in clear air will
 hear a node a kilometre away at the default plan; the same board on a
 windowsill may not hear the far greenhouse.
 
-**How many nodes.** This build tracks 16 nodes and 64 sensors on the S3 boards
-(12 × 24 on a V2), set by `-DOAT_MAX_UNITS` / `-DOAT_MAX_SUBS` / `-DOAT_MAX_SLOTS`
+**How many nodes.** This build tracks 16 nodes and 64 sensor streams on the S3
+boards, up to 36 per node so a node's 32 Bluetooth sensors fit (1.3.1; 12 nodes
+× 24 on a V2), set by `-DOAT_MAX_UNITS` / `-DOAT_MAX_SUBS` / `-DOAT_MAX_SLOTS`
 in `platformio.ini`. At the default plan a node's frame costs about a tenth of
 a second of airtime, so a hundred nodes on a three-minute cadence would still
 use under a tenth of the channel.
@@ -272,7 +283,8 @@ cost.
 The V4 has a low-noise amplifier ahead of its radio chip and reports what the
 chip sees, roughly 17 dB above the antenna. Comfortable is about −75 on a V4
 and −90 on a V2 or V3; the edge is about −105 and −120. Compare like with like
-on a range walk.
+on a range walk. 0 dBm is the top of the scale: a node within arm's reach reads
+exactly 0, which means too strong to measure.
 
 ## Related
 

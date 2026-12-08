@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 Open Agriculture Technology Collective
+# SPDX-License-Identifier: Apache-2.0
 # Build the OAT LoRa Gateway for both Heltec boards and assemble the web-installer payload
 # (merged factory bins + manifest.json) into the OAT site assets. Same shape as
 # every OAT sketch's build.sh. Docker path: ./docker-build.sh, then SKIP_BUILD=1 ./build.sh
@@ -24,7 +26,7 @@ python3 make_manifest.py "${VERSION}" "${ASSETS}"
 echo "==> Publishing source downloads (.ino + full project .zip)"
 cp oat_lora_gateway.ino "${ASSETS}/"
 python3 - "${ASSETS}" <<'PY'
-import zipfile, sys, os
+import zipfile, sys, os, glob
 dst = sys.argv[1]
 src = ["oat_lora_gateway.ino", "platformio.ini", "merge_bin.py", "make_manifest.py", "build.sh", "docker-build.sh", "README.md"]
 # Ship the shared libs too, or the downloaded project can't resolve ../lib.
@@ -37,6 +39,9 @@ with zipfile.ZipFile(os.path.join(dst, "oat-lora-gateway-firmware.zip"), "w", zi
         if os.path.exists(f): z.write(f, arcname="oat-lora-gateway/" + f)
     for f in libs:
         if os.path.exists(f): z.write(f, arcname="lib/" + f.split("lib/", 1)[1])
+    for f in ["../LICENSE", "../NOTICE"] + sorted(glob.glob("../LICENSES/*")):
+        if os.path.exists(f): z.write(f, arcname=os.path.relpath(f, ".."))
+    if os.path.exists("NOTICE"): z.write("NOTICE", arcname="oat-lora-gateway/NOTICE")
 print("  project zip: sketch + shared libs")
 PY
 

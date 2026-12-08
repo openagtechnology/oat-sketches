@@ -110,7 +110,8 @@ down.
   sixteen on one wire; each reports under its own 64-bit ROM address.
 - **SHT-30:** four wires. Two sensors use addresses `0x44` and `0x45`; each
   reports under its own serial.
-- **Analog:** a capacitive soil probe or a photoresistor divider into an ADC1
+- **Analog:** a capacitive soil probe, or a photoresistor (photoresistor from
+  3V3 to the pin, 10 kΩ from the pin to GND, so brighter reads higher), into an ADC1
   pin. The V4 has only GPIO 4 and 6 free for analog (2, 5, 7 and 46 belong to
   its radio front end); past two probes an ADS1115 on the I²C bus is the honest
   path. A declared pin reading under 150 mV reports raw millivolts only — that
@@ -157,6 +158,36 @@ Transmit power defaults to 17 dBm, or 10 dBm on a V4 whose amplifier adds about
 | Heltec WiFi LoRa 32 **V4** | ESP32-S3 · SX1262 + RF front end | **tested** — a DS18B20 reading crossed the air and landed at the endpoint under its serial |
 | Heltec WiFi LoRa 32 **V3** | ESP32-S3 · SX1262 | beta — boots, radio ok, frames sent |
 | Heltec WiFi LoRa 32 **V2 / V2.1** | ESP32 (classic) · SX1276 | beta — CP2102 USB, may need a driver |
+| **V4, BLE build** (1.5.1) | ESP32-S3 · SX1262 + Bluetooth | **tested** — carried a Govee H5108 (in a freezer), three H5100 and an H5075 to a V4 gateway on our bench, 2026-12-07. Its own install button. GPL-family through Theengs, see [Bluetooth sensors](#bluetooth-sensors) |
+| **V3, BLE build** (1.5.1) | ESP32-S3 · SX1262 + Bluetooth | beta — the same image for the V3 |
+
+## Bluetooth sensors
+
+A BLE build of this node (the `heltec-v4-ble` and `heltec-v3-ble` images) also hears
+the Bluetooth sensors a grower already owns (Govee, heard on our bench, and the other
+models in the [Theengs](https://decoder.theengs.io/) catalogue) and carries each over
+LoRa under its own MAC, the same stream id the [BLE Listener](../oat-ble-listener/)
+gives it. It is the BLE Listener's own scan (`lib/oat_ble`) with Theengs Decoder
+2.5.2: with no allow-list, only a device that reports a real measurement is
+carried; phones, earbuds, trackers and beacons that report only their own battery
+(1.5.1) are not.
+
+The case it was built for is a walk-in cooler: the sensor's probe inside, its
+Bluetooth box and this node outside, because a metal box stops both radios. Each
+sensor's temperature, humidity, battery and its own signal level ride at the node's
+cadence; its brand, model and the name it broadcasts ride the INFO frame, so the
+gateway shows "Govee · Smart Thermo-Hygrometer · GVH5100_5398", as the BLE Listener
+does. Up to 32 Bluetooth sensors per node; one silent for ten minutes frees its place. A value the over-air codebook has no row for is counted on `status`, not sent.
+
+Console: `ble off` (reboot to apply), `set blemacs <MAC,MAC>` to carry only listed
+devices (exact match), `set blemacs -` to clear. Needs gateway 1.3.0 for the brand,
+model and name; on gateway 1.2.0 the readings still file under the MAC. Gateway
+1.3.2 adds `reporting` (0 once a sensor misses three cycles, as when a Govee's
+battery dies) and `battery_low` (1 at 20 % or less) to each stream.
+
+**Licence.** The default images link no Bluetooth library and stay Apache-2.0. The
+BLE images link Theengs Decoder, which is GPL-family, so a distributed BLE binary
+carries GPL obligations, the same as the BLE Listener's.
 
 ## Power
 

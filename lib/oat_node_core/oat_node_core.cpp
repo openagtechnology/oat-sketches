@@ -101,7 +101,7 @@ struct Config {
   // Identity
   String device_id;        // permanent, hardware-derived (full MAC); not editable
   String device_name;      // friendly label (also seeds the mDNS hostname)
-  String farm_id;          // operator / site id
+  String farm_id;          // the Farm (a place), from the endpoint (D#816)
   String location;         // free-text zone, e.g. "Greenhouse 2 / North bench"
 
   // WiFi
@@ -534,7 +534,7 @@ void factoryReset() {
 static oat::Device oatDevice() {
   oat::Device d;
   d.gateway_id = cfg.device_name.length() ? cfg.device_name.c_str() : cfg.device_id.c_str();
-  d.farm_id    = cfg.farm_id.c_str();     // the operator: one grower, many nodes
+  d.farm_id    = cfg.farm_id.c_str();     // the Farm: one place, many nodes (D#816)
   d.device_id  = cfg.device_id.c_str();   // hardware provenance (efuse MAC) — rides the status message only
   d.tier       = g_drv->tier;
   d.fw         = g_drv->fw_version;

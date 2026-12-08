@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 Open Agriculture Technology Collective
+# SPDX-License-Identifier: Apache-2.0
 """Assemble the ESP Web Tools manifest.json from whatever merged bins exist.
 
 Usage:  python3 make_manifest.py <version> <dest_dir>
@@ -45,7 +47,8 @@ def main():
     }
     builds = []
     per_board = []
-    ENV_FAMILY = {"heltec-v2": "ESP32", "heltec-v3": "ESP32-S3", "heltec-v4": "ESP32-S3"}
+    ENV_FAMILY = {"heltec-v2": "ESP32", "heltec-v3": "ESP32-S3", "heltec-v4": "ESP32-S3",
+                  "heltec-v3-ble": "ESP32-S3", "heltec-v4-ble": "ESP32-S3"}
     for path in sorted(glob.glob(os.path.join(dest, "firmware-*.bin"))):
         mcu = os.path.basename(path)[len("firmware-"):-len(".bin")]
         fam = ENV_FAMILY.get(mcu) or FAMILY.get(mcu)
@@ -58,7 +61,8 @@ def main():
         per_board.append((mcu, build))
     # Combined manifest (auto-detect: flashes whichever supported chip is connected).
     # V3 and V4 share a family: the combined manifest keeps the V3 and V2 builds; the V4 is reached by its own button.
-    _write(os.path.join(dest, "manifest.json"), dict(common, builds=[b for m, b in per_board if m != "heltec-v4"]))
+    # The BLE images (GPL-family) are never in the auto-detect manifest: only their own buttons flash them.
+    _write(os.path.join(dest, "manifest.json"), dict(common, builds=[b for m, b in per_board if m in ("heltec-v2", "heltec-v3")]))
     print("manifest.json: %d chip families" % len(builds))
     # Per-board manifests (one chip each). The per-board install buttons point here,
     # so a button only ever flashes its own board and errors on a chip mismatch — the

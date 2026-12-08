@@ -1,8 +1,10 @@
+// SPDX-FileCopyrightText: 2026 Open Agriculture Technology Collective
+// SPDX-License-Identifier: Apache-2.0
 /* =============================================================================
-   OAT LoRa Field Node  —  v1.3.0
+   OAT LoRa Field Node  —  v1.5.1
    OpenAgricultureTechnology.com  ·  the Sketch Library (Collect layer)
    -----------------------------------------------------------------------------
-   An ESP32 with a LoRa radio (Heltec WiFi LoRa 32 V2 or V3) reads the sensors
+   An ESP32 with a LoRa radio (Heltec WiFi LoRa 32 V2, V3 or V4) reads the sensors
    wired to it and, on a schedule, broadcasts one small frame on a private 915 MHz
    channel. No Wi-Fi, no internet, no account, no pairing, no reply expected. The
    OAT LoRa Gateway at the house hears it and pushes oat-ods on this node's behalf,
@@ -15,12 +17,23 @@
      photoresistor                one ADC pin, as light level 0-100 %
      capacitive soil probes       up to 8 ADC pins, as soil moisture 0-100 % plus raw mV
      its own battery              volts + a rough %, if a battery is fitted
+     433 MHz weather stations     a CC1101 on its own SPI pins hears every AcuRite 5-in-1
+                                  (Iris) in range: wind, direction, rain, temperature,
+                                  humidity, battery, signal level (1.4.0, oat_rf433)
+     Bluetooth sensors            BLE builds only (V3/V4 `-ble` images): every sensor the
+                                  BLE Listener hears (Govee, Xiaomi, Inkbird, ThermoPro and
+                                  the rest of the Theengs catalogue), under the same MAC
+                                  stream id the BLE Listener files it by (1.5.0, oat_ble)
 
    WHAT IT SENDS (see lib/oat_lora/oat_lora_frame.h — the whole over-air contract)
      A ROSTER frame at boot and every 5th cycle: sub-id -> hardware id, so the
      gateway can name each stream by the probe's own factory address.
      A DATA frame every cycle: sub-id, measurand code, int16 value. Ten sensors
      fit in one ~60-byte frame; more spill into a second.
+     An INFO frame after each roster: this node's firmware and board, and the brand,
+     model and broadcast name of each pod, station or Bluetooth sensor (1.5.0).
+     A new stream (a pod line, a station, a Bluetooth sensor) sends the roster at the
+     next cycle, not the fifth; a heard stream silent for ten minutes frees its slot.
 
    SETUP is the USB serial console (115200): `help` lists it. Settings persist in
    NVS. Cadence, radio plan, and every pin are settings — no code editing. The
@@ -34,6 +47,42 @@
    the gateway holds the hardware-to-place map, where it survives a reflash.
 
    CHANGELOG
+     1.5.1  BLE builds: a device whose only reading is its own battery (battery %
+            or voltage) is no longer taken for a sensor. On the bench a generic
+            iBeacon, a shop tag, rode LoRa as a nameless stream at -91 dBm. The
+            builds without Bluetooth are unchanged but for the version (2026-12-07).
+     1.5.0  Bluetooth sensors over LoRa (2026-12-07). A BLE build (`heltec-v4-ble`,
+            `heltec-v3-ble`, -DOAT_LORA_BLE) carries lib/oat_ble, the BLE Listener's
+            own scan, Theengs decode and "real sensors only" gate, so the node hears
+            what a BLE Listener hears and files each sensor under the same MAC. Use:
+            a walk-in cooler, the probe inside, the Govee box and this node outside.
+            Each value is windowed like a pod's (mean / last) and sent at the cadence;
+            the sensor's own signal rides as `rssi`, its battery as `battery`; values
+            the codebook cannot carry are counted on `status`. Streams ride the roster
+            as SK_SERIAL text, which gateway 1.2.0 already files under the MAC without
+            the LoRa link's signal or this node's battery. NEW FRAME, INFO: brand,
+            model and broadcast name for every pod, station and BLE stream, plus this
+            node's firmware and board (gateway 1.3.0 files them; older gateways count
+            the frame as rejected and file nothing from it). A new stream sends the
+            roster at the next cycle instead of waiting for the fifth. A heard stream
+            (BLE or 433) silent for ten minutes frees its slot, the listeners' rule;
+            it files back under its own sub-id when heard again. Console: `ble on|off`
+            (reboot to apply), `set blemacs <MAC,...>` (exact-match allow-list, live).
+            The default images are unchanged in behaviour and link no BLE library;
+            the BLE images are GPL-family through Theengs (see the README).
+     1.4.0  433 MHz weather stations over LoRa (2026-09-26). A CC1101 wired to
+            the node is driven by lib/oat_rf433, the decoder the Radio Sensor
+            Listener proved that day (both our Iris stations, one the bare receiver
+            beside it barely heard). Each station rides the roster as SK_RF433
+            under the listener's own stream id ("acurite-5n1:748-A"), so a station
+            heard by a listener and by a node is one history. Wind, direction,
+            rain_total, temperature, humidity, battery_low and the station's rssi
+            are windowed like pod streams (mean / last) and sent at the cadence.
+            Pins are settings (rf433 on|off, rfcs rfmiso rfsck rfmosi rfdata); on
+            the V3/V4 the defaults are 38/39/40/41/42, the GNSS connector's GPIOs,
+            on the S3's second SPI host (the LoRa radio has HSPI). No CC1101 on
+            those pins: the node says so at boot and hands the pins back. Console:
+            stations, pulses, regs, rssi. Needs gateway 1.2.0 (new codes 32-34).
      1.3.0  Per-probe soil calibration, shared with the Soil-Moisture Node through
             lib/oat_soil: one dry/wet pair PER PIN, captured live at the bench
             (`set cal 3 dry`, `set cal 3 wet`) or typed (`set cal 3 2876 1232`),
@@ -85,9 +134,17 @@
 #include <oat_lora_frame.h>
 #include <oat_lora_radio.h>
 #include <oat_lora_screen.h>
+#include <oat_rf433.h>             // 433 MHz weather stations through a CC1101 (shared with the Radio Sensor Listener)
+#if defined(OAT_LORA_BLE)
+#include <oat_ble_scan.h>          // the BLE Listener's scan + Theengs decode (GPL-family through Theengs: BLE images only)
+#endif
 
-#define FW_SEMVER   "1.3.0"
-#define FW_VERSION  "OAT-LoRa-Field-Node/1.3.0"
+#define FW_SEMVER   "1.5.1"
+#if defined(OAT_LORA_BLE)
+  #define FW_VERSION  "OAT-LoRa-Field-Node-BLE/1.5.1"
+#else
+  #define FW_VERSION  "OAT-LoRa-Field-Node/1.5.1"
+#endif
 #define NVS_NS      "oatlfn"
 
 #define MAX_DS      16
@@ -101,13 +158,42 @@
 #define MAX_POD_MEAS 8
 #define POD_ID_LEN  24
 #define ADC_FLOOR_MV 150   // below this a declared analog pin is a wire off, not a reading
+#define HEARD_GONE_MS (10UL * 60UL * 1000UL)   // a heard stream (BLE, 433) silent this long frees its slot
+#define SRC_POD     1      // a line on the serial pod port
+#define SRC_RF      2      // a 433 MHz station through the CC1101
+#define SRC_BLE     3      // a Bluetooth sensor through oat_ble
 
 using namespace oatlora;
+
+// The 433 MHz receiver (a CC1101) on the V3/V4: GPIO 38-42 are the GNSS connector's
+// pins (Meshtastic heltec_v4: GPS TX 38, RX 39, standby 40, PPS 41, reset 42), free
+// when no GPS module is fitted, and clear of the V4's radio front end (2, 5, 7, 46),
+// the LoRa radio (8-14), the OLED (17, 18, 21) and the pod port (47, 48).
+#if defined(OAT_BOARD_HELTEC_V4) || defined(OAT_BOARD_HELTEC_V3)
+  #define DEF_RF433 true
+  #define DEF_RF_CS 38
+  #define DEF_RF_MISO 39
+  #define DEF_RF_SCK 40
+  #define DEF_RF_MOSI 41
+  #define DEF_RF_DATA 42
+  static SPIClass rfSpi(FSPI);          // the S3's other SPI host; the LoRa radio holds HSPI
+#else
+  #define DEF_RF433 false
+  #define DEF_RF_CS -1
+  #define DEF_RF_MISO -1
+  #define DEF_RF_SCK -1
+  #define DEF_RF_MOSI -1
+  #define DEF_RF_DATA -1
+  static SPIClass rfSpi(VSPI);
+#endif
 
 // Types used as function parameters must precede the first function, because the
 // Arduino builder inserts its auto-generated prototypes there.
 struct PodMeas { uint8_t code; uint8_t kind; double sum; double last; uint32_t n; };
-struct PodStream { bool used; char sid[POD_ID_LEN + 1]; uint8_t sub; PodMeas m[MAX_POD_MEAS]; char brand[16]; char model[20]; int rssi; unsigned long lastMs; uint32_t lines; };
+// A stream this node carries but does not own: a pod line, a 433 station, a Bluetooth
+// sensor. The sid stays in the row after a silent release, so the same sensor heard
+// again takes back its own sub-id.
+struct PodStream { bool used; uint8_t src; char sid[POD_ID_LEN + 1]; uint8_t sub; PodMeas m[MAX_POD_MEAS]; char brand[16]; char model[28]; char name[28]; int rssi; unsigned long lastMs, freedMs; uint32_t lines; };
 
 // ---------------------------------------------------------------------------
 // Config — every knob a person may need to turn, persisted in NVS.
@@ -130,6 +216,14 @@ struct Config {
   int      podRx     = DEF_POD_RX;          // the serial pod port; -1 disables
   int      podTx     = DEF_POD_TX;
   bool     lineout   = true;                // print this node's own readings as oat-line on USB
+  bool     rf433     = DEF_RF433;           // a CC1101 433 MHz receiver for weather stations
+  int      rfCs      = DEF_RF_CS;
+  int      rfMiso    = DEF_RF_MISO;
+  int      rfSck     = DEF_RF_SCK;
+  int      rfMosi    = DEF_RF_MOSI;
+  int      rfData    = DEF_RF_DATA;         // the CC1101's GDO0
+  bool     ble       = true;                // BLE builds: scan for Bluetooth sensors
+  String   bleMacs   = "";                  // BLE builds: exact-MAC allow-list, csv; "" = real sensors only
 } cfg;
 static Preferences prefs;
 
@@ -157,6 +251,14 @@ static void loadConfig() {
   if (K("podrx"))    cfg.podRx    = prefs.getInt("podrx", cfg.podRx);
   if (K("podtx"))    cfg.podTx    = prefs.getInt("podtx", cfg.podTx);
   if (K("lineout"))  cfg.lineout  = prefs.getBool("lineout", cfg.lineout);
+  if (K("rf433"))    cfg.rf433    = prefs.getBool("rf433", cfg.rf433);
+  if (K("rfcs"))     cfg.rfCs     = prefs.getInt("rfcs", cfg.rfCs);
+  if (K("rfmiso"))   cfg.rfMiso   = prefs.getInt("rfmiso", cfg.rfMiso);
+  if (K("rfsck"))    cfg.rfSck    = prefs.getInt("rfsck", cfg.rfSck);
+  if (K("rfmosi"))   cfg.rfMosi   = prefs.getInt("rfmosi", cfg.rfMosi);
+  if (K("rfdata"))   cfg.rfData   = prefs.getInt("rfdata", cfg.rfData);
+  if (K("ble"))      cfg.ble      = prefs.getBool("ble", cfg.ble);
+  if (K("blemacs"))  cfg.bleMacs  = prefs.getString("blemacs", cfg.bleMacs);
   #undef K
   prefs.end();
   if (cfg.cadence < 60) cfg.cadence = 60;
@@ -170,6 +272,9 @@ static void saveConfig() {
   prefs.putString("soilcal", cfg.soilCal);
   prefs.putInt("battpin", cfg.battPin); prefs.putInt("battctrl", cfg.battCtrl);
   prefs.putInt("podrx", cfg.podRx); prefs.putInt("podtx", cfg.podTx); prefs.putBool("lineout", cfg.lineout);
+  prefs.putBool("rf433", cfg.rf433); prefs.putInt("rfcs", cfg.rfCs); prefs.putInt("rfmiso", cfg.rfMiso);
+  prefs.putInt("rfsck", cfg.rfSck); prefs.putInt("rfmosi", cfg.rfMosi); prefs.putInt("rfdata", cfg.rfData);
+  prefs.putBool("ble", cfg.ble); prefs.putString("blemacs", cfg.bleMacs);
   prefs.end();
 }
 static RadioPlan planFromConfig() {
@@ -334,14 +439,37 @@ static const Code* codeForMeasurement(const char* m) {
   for (size_t i = 0; i < CODES_N; i++) if (!strcmp(CODES[i].measurement, m)) return &CODES[i];
   return nullptr;
 }
-static PodStream* podFor(const char* sid, bool create) {
+static bool g_rosterDirty = false;          // a new stream: send the roster at the next cycle
+static PodStream* podFor(const char* sid, bool create, uint8_t src) {
   for (int i = 0; i < MAX_PODS; i++) if (pods[i].used && !strcmp(pods[i].sid, sid)) return &pods[i];
   if (!create) return nullptr;
-  for (int i = 0; i < MAX_PODS; i++) if (!pods[i].used) {
-    PodStream& p = pods[i]; memset(&p, 0, sizeof(p)); p.used = true; strncpy(p.sid, sid, POD_ID_LEN); p.sub = SUB_POD0 + i; p.rssi = 0; podCount++;
-    return &p;
+  // Which free row: the one this sid held before (its sub-id comes back with it), then
+  // one never used, then the one freed longest ago. A sub-id the gateway still maps to
+  // another sensor is reused last, and the roster goes out before any data does.
+  int pick = -1;
+  for (int i = 0; i < MAX_PODS; i++) if (!pods[i].used && !strcmp(pods[i].sid, sid)) { pick = i; break; }
+  if (pick < 0) for (int i = 0; i < MAX_PODS; i++) if (!pods[i].used && !pods[i].sid[0]) { pick = i; break; }
+  if (pick < 0) for (int i = 0; i < MAX_PODS; i++) if (!pods[i].used && (pick < 0 || pods[i].freedMs < pods[pick].freedMs)) pick = i;
+  if (pick < 0) return nullptr;
+  PodStream& p = pods[pick]; memset(&p, 0, sizeof(p)); p.used = true; p.src = src; strncpy(p.sid, sid, POD_ID_LEN); p.sub = SUB_POD0 + pick; p.rssi = 0; p.lastMs = millis(); podCount++;
+  g_rosterDirty = true;
+  return &p;
+}
+// A heard stream (433 station, Bluetooth sensor) silent for HEARD_GONE_MS frees its row,
+// the rule every listener follows: a sensor that walked away or whose battery died no
+// longer holds a sub-id. Pod lines are cabled and stay. The gateway keeps the stream's
+// slot until the sub-id is reused or the node goes silent.
+static void heardSweep() {
+  static unsigned long last = 0;
+  if (millis() - last < 5000) return;
+  last = millis();
+  for (int i = 0; i < MAX_PODS; i++) {
+    PodStream& p = pods[i];
+    if (!p.used || p.src == SRC_POD || millis() - p.lastMs < HEARD_GONE_MS) continue;
+    p.used = false; p.freedMs = millis(); podCount--;
+    for (int j = 0; j < MAX_POD_MEAS; j++) { p.m[j].n = 0; p.m[j].sum = 0; }
+    Serial.printf("[heard] %s silent for %lu min: released sub %u\n", p.sid, HEARD_GONE_MS / 60000UL, p.sub);
   }
-  return nullptr;
 }
 static void podNoteUnknown(const char* k) {
   if (strstr(g_podUnknownKeys, k)) return;
@@ -370,17 +498,17 @@ static void podLine(char* line) {
     double v = atof(tok[3]);
     uint8_t kind = c->kind;
     if (n >= 6) { switch (tok[5][0]) { case 'c': kind = oat::KIND_CONTINUOUS; break; case 'g': kind = oat::KIND_GAUGE; break; case 'k': kind = oat::KIND_CUMULATIVE; break; case 's': kind = oat::KIND_STATE; break; case 'e': kind = oat::KIND_EVENT; break; } }
-    PodStream* p = podFor(tok[1], true); if (!p) { g_podBad++; return; }
+    PodStream* p = podFor(tok[1], true, SRC_POD); if (!p) { g_podBad++; return; }
     p->lastMs = millis(); p->lines++;
     podFold(*p, *c, kind, v);
   } else if (!strcmp(tok[0], "S") && n >= 3) {
-    PodStream* p = podFor(tok[1], true); if (!p) return;
+    PodStream* p = podFor(tok[1], true, SRC_POD); if (!p) return;
     for (int i = 2; i < n; i++) {
       if (!strncmp(tok[i], "brand=", 6)) strncpy(p->brand, tok[i] + 6, sizeof(p->brand) - 1);
       else if (!strncmp(tok[i], "model=", 6)) strncpy(p->model, tok[i] + 6, sizeof(p->model) - 1);
     }
   } else if (!strcmp(tok[0], "L") && n >= 3) {
-    PodStream* p = podFor(tok[1], true); if (!p) return;
+    PodStream* p = podFor(tok[1], true, SRC_POD); if (!p) return;
     for (int i = 2; i < n; i++) {
       if (!strncmp(tok[i], "rssi=", 5)) p->rssi = atoi(tok[i] + 5);
       else if (!strncmp(tok[i], "battery=", 8)) { const Code* c = codeForMeasurement("battery"); if (c) podFold(*p, *c, oat::KIND_GAUGE, atof(tok[i] + 8)); }
@@ -408,6 +536,90 @@ static void podPoll() {
 }
 
 // ---------------------------------------------------------------------------
+// 433 MHz weather stations (oat_rf433 through a CC1101). Each checked reading is
+// folded into a pod stream named by the station's own id, so it is windowed and
+// sent exactly like a pod's readings; the roster marks it SK_RF433.
+// ---------------------------------------------------------------------------
+static bool g_rfOn = false;
+static uint32_t g_rfReadings = 0;
+static int srcCount(uint8_t src) { int n = 0; for (int i = 0; i < MAX_PODS; i++) if (pods[i].used && pods[i].src == src) n++; return n; }
+static int rfCount() { return srcCount(SRC_RF); }
+static void rfBegin() {
+  oatrf::end();
+  g_rfOn = false;
+  if (!cfg.rf433) { Serial.println("[OAT] 433 MHz receiver: off (`set rf433 on`)"); return; }
+  oatrf::Pins p; p.cs = cfg.rfCs; p.miso = cfg.rfMiso; p.sck = cfg.rfSck; p.mosi = cfg.rfMosi; p.data = cfg.rfData;
+  g_rfOn = oatrf::begin(oatrf::FRONT_CC1101, p, &rfSpi, 433.92f, "rf433");
+  if (g_rfOn) Serial.printf("[OAT] 433 MHz receiver: CC1101 (version 0x%02x) at 433.92 MHz, GDO0 on GPIO %d, AcuRite 5-in-1 decoder\n", oatrf::ccVersion(), cfg.rfData);
+  else Serial.printf("[OAT] 433 MHz receiver: no CC1101 answered on CS %d MISO %d SCK %d MOSI %d; pins released (`set rf433 off` silences this)\n", cfg.rfCs, cfg.rfMiso, cfg.rfSck, cfg.rfMosi);
+}
+static void rfFold(PodStream& p, uint8_t code, double v) { const Code* c = codeFor(code); if (c) podFold(p, *c, c->kind, v); }
+static void rfPoll() {
+  if (!g_rfOn) return;
+  oatrf::loop();
+  oatrf::Reading r;
+  while (oatrf::take(r)) {
+    PodStream* p = podFor(r.sid, true, SRC_RF); if (!p) continue;
+    if (!p->brand[0]) { strncpy(p->brand, "AcuRite", sizeof(p->brand) - 1); strncpy(p->model, "Acurite-5n1", sizeof(p->model) - 1); Serial.printf("[rf433] new station %s\n", r.sid); }
+    p->lastMs = millis(); p->lines++; g_rfReadings++;
+    rfFold(*p, 15, r.windKmh / 3.6);                                    // wind_speed, m/s
+    rfFold(*p, 33, r.batteryOk ? 0 : 1);                                // battery_low
+    if (r.hasDir)  rfFold(*p, 16, r.dirDeg);                            // wind_direction
+    if (r.hasRain) rfFold(*p, 32, r.rainIn * 25.4);                     // rain_total, mm
+    if (r.hasTH)   { rfFold(*p, 1, (r.tempF - 32.0) * 5.0 / 9.0); rfFold(*p, 2, r.hum); }
+    if (r.hasRssi) { rfFold(*p, 34, r.rssi); p->rssi = r.rssi; }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Bluetooth sensors (BLE builds). lib/oat_ble is the BLE Listener's scan and decode;
+// its worker task hands each value here, where it is copied onto a queue, and loop()
+// folds it into the pod table. So the table is only ever touched from loop(), the
+// same as pod lines and 433 stations, and needs no lock.
+// ---------------------------------------------------------------------------
+#if defined(OAT_LORA_BLE)
+struct BleVal { char mac[18]; char name[28]; char brand[16]; char model[28]; char meas[24]; uint8_t kind; bool mapped; float v; int16_t rssi; };
+static QueueHandle_t g_bleQ = nullptr;
+static bool g_bleOn = false;
+static uint32_t g_bleValues = 0, g_bleQueueFull = 0, g_bleUncoded = 0, g_bleTableFull = 0;
+static void onBleValue(const oatble::Value& x) {        // the decode worker's task
+  if (!g_bleQ) return;
+  BleVal b; memset(&b, 0, sizeof(b));
+  strncpy(b.mac, x.mac, sizeof(b.mac) - 1);   strncpy(b.name, x.name, sizeof(b.name) - 1);
+  strncpy(b.brand, x.brand, sizeof(b.brand) - 1); strncpy(b.model, x.model, sizeof(b.model) - 1);
+  strncpy(b.meas, x.measurement, sizeof(b.meas) - 1);
+  b.kind = x.kind; b.mapped = x.mapped; b.v = (float)x.value; b.rssi = (int16_t)x.rssi;
+  if (xQueueSend(g_bleQ, &b, 0) != pdTRUE) g_bleQueueFull++;
+}
+static void bleBegin() {
+  if (!cfg.ble) { Serial.println("[OAT] bluetooth: off (`ble on`, then reboot)"); return; }
+  g_bleQ = xQueueCreate(48, sizeof(BleVal));
+  oatble::setAllowList(cfg.bleMacs.c_str());
+  g_bleOn = g_bleQ && oatble::begin(onBleValue);
+  Serial.printf("[OAT] bluetooth: %s%s\n", g_bleOn ? "scanning (passive) for sensors" : "FAILED to start", cfg.bleMacs.length() ? ", allow-list set" : ", real sensors only");
+}
+static void blePoll() {
+  if (!g_bleQ) return;
+  BleVal b;
+  for (int k = 0; k < 24 && xQueueReceive(g_bleQ, &b, 0) == pdTRUE; k++) {
+    g_bleValues++;
+    PodStream* p = podFor(b.mac, true, SRC_BLE);
+    if (!p) { g_bleTableFull++; continue; }
+    if (p->src != SRC_BLE) continue;                    // a pod line already owns this id
+    if (!p->lines) Serial.printf("[ble] new sensor %s %s %s %s\n", b.mac, b.brand, b.model, b.name);
+    p->lastMs = millis(); p->lines++;
+    if (b.brand[0]) strncpy(p->brand, b.brand, sizeof(p->brand) - 1);
+    if (b.model[0]) strncpy(p->model, b.model, sizeof(p->model) - 1);
+    if (b.name[0])  strncpy(p->name,  b.name,  sizeof(p->name) - 1);
+    if (!strcmp(b.meas, "rssi")) p->rssi = b.rssi;
+    const Code* c = b.mapped ? codeForMeasurement(b.meas) : nullptr;
+    if (!c) { g_bleUncoded++; podNoteUnknown(b.meas); continue; }   // no codebook row: counted, listed on `status`
+    podFold(*p, *c, b.kind, b.v);
+  }
+}
+#endif
+
+// ---------------------------------------------------------------------------
 // Frames
 // ---------------------------------------------------------------------------
 static uint8_t g_seq = 0;
@@ -430,11 +642,29 @@ static bool sendFrame() {
 
 // One path for every roster entry: when the frame is full, send it and start
 // another. Two entries used to bypass this and vanish past sixteen probes.
-static void rosterAdd(uint8_t sub, uint8_t kind, const uint8_t* id, uint8_t n) {
+static void entryAdd(uint8_t frameKind, uint8_t sub, uint8_t kind, const uint8_t* id, uint8_t n) {
   if (fb.addRoster(sub, kind, id, n)) return;
   sendFrame(); delay(100 + (esp_random() % 150));
-  fb.begin(g_unitId, g_seq++, FRAME_ROSTER, battByte(), cfg.cadence);
+  fb.begin(g_unitId, g_seq++, frameKind, battByte(), cfg.cadence);
   fb.addRoster(sub, kind, id, n);
+}
+static void rosterAdd(uint8_t sub, uint8_t kind, const uint8_t* id, uint8_t n) { entryAdd(FRAME_ROSTER, sub, kind, id, n); }
+static void infoAdd(uint8_t sub, uint8_t key, const char* text) {
+  size_t n = strlen(text); if (!n) return; if (n > INFO_TEXT_MAX) n = INFO_TEXT_MAX;
+  entryAdd(FRAME_INFO, sub, key, (const uint8_t*)text, (uint8_t)n);
+}
+// Words the codebook cannot carry: this node's firmware and board, and whose device
+// each pod, station and Bluetooth stream is. Sent after every roster.
+static void sendInfo() {
+  fb.begin(g_unitId, g_seq++, FRAME_INFO, battByte(), cfg.cadence);
+  infoAdd(SUB_NODE, INFO_FIRMWARE, FW_VERSION);
+  infoAdd(SUB_NODE, INFO_BOARD, BOARD_NAME);
+  for (int i = 0; i < MAX_PODS; i++) {
+    PodStream& p = pods[i]; if (!p.used) continue;
+    infoAdd(p.sub, INFO_BRAND, p.brand); infoAdd(p.sub, INFO_MODEL, p.model); infoAdd(p.sub, INFO_NAME, p.name);
+  }
+  sendFrame();
+  delay(100 + (esp_random() % 150));
 }
 static void sendRoster() {
   fb.begin(g_unitId, g_seq++, FRAME_ROSTER, battByte(), cfg.cadence);
@@ -446,10 +676,12 @@ static void sendRoster() {
   for (int i = 0; i < soilCount; i++) { uint8_t p = (uint8_t)soilPins[i]; rosterAdd(SUB_ADC0 + 1 + i, SK_ANALOG, &p, 1); }
   for (int i = 0; i < MAX_PODS; i++) {
     if (!pods[i].used) continue;
-    rosterAdd(pods[i].sub, SK_SERIAL, (const uint8_t*)pods[i].sid, (uint8_t)strlen(pods[i].sid));
+    rosterAdd(pods[i].sub, pods[i].src == SRC_RF ? SK_RF433 : SK_SERIAL, (const uint8_t*)pods[i].sid, (uint8_t)strlen(pods[i].sid));
   }
   sendFrame();
+  g_rosterDirty = false;
   delay(150 + (esp_random() % 200));   // let the gateway file the roster before data lands
+  sendInfo();
 }
 
 static void addOrFlush(uint8_t sub, uint8_t code, double v) {
@@ -504,7 +736,7 @@ static void printLines() {
 static void cycle() {
   g_cycles++;
   sensorsRead();
-  if ((g_cycles - 1) % ROSTER_EVERY == 0) sendRoster();
+  if ((g_cycles - 1) % ROSTER_EVERY == 0 || g_rosterDirty) sendRoster();
   sendData();
 }
 
@@ -518,7 +750,10 @@ static void drawScreen() {
   snprintf(b, sizeof(b), "OAT node %08lx", (unsigned long)g_unitId); L[0] = b;
   snprintf(b, sizeof(b), "%.1f SF%u bw%.0f %s", cfg.freq, cfg.sf, cfg.bw, radio.lastState == RADIOLIB_ERR_NONE ? "ok" : "RADIO ERR"); L[1] = b;
   int nsht = (shts[0].present ? 1 : 0) + (shts[1].present ? 1 : 0);
-  snprintf(b, sizeof(b), "ds%d sht%d adc%d pod%d", dsCount, nsht, soilCount + (cfg.lightPin >= 0 ? 1 : 0), podCount); L[2] = b;
+  int nrf = rfCount(), nbt = srcCount(SRC_BLE);
+  if (g_rfOn || nrf || nbt) snprintf(b, sizeof(b), "ds%d sht%d wx%d bt%d p%d", dsCount, nsht, nrf, nbt, srcCount(SRC_POD));
+  else snprintf(b, sizeof(b), "ds%d sht%d adc%d pod%d", dsCount, nsht, soilCount + (cfg.lightPin >= 0 ? 1 : 0), podCount);
+  L[2] = b;
   if (g_lastTxMs) snprintf(b, sizeof(b), "tx #%u %s ago %s", g_lastTxSeq, ago(g_lastTxMs).c_str(), g_lastTxOk ? "ok" : "FAIL");
   else snprintf(b, sizeof(b), "tx: none yet");
   L[3] = b;
@@ -559,22 +794,55 @@ static void printStatus() {
   }
   if (onMains(battV)) Serial.printf("battery pin %d: %.2f V = mains (charger rail, no cell to report)\n", cfg.battPin, battV);
   else Serial.printf("battery pin %d: %.2f V (%u %%)\n", cfg.battPin, battV, battByte());
-  Serial.printf("pod port rx %d tx %d: %s, %d stream(s), lines %lu bad %lu unknown-measurement %lu%s%s\n", cfg.podRx, cfg.podTx, g_podOn ? "open" : "off", podCount,
+  Serial.printf("pod port rx %d tx %d: %s, %d stream(s) incl. 433 stations, lines %lu bad %lu unknown-measurement %lu%s%s\n", cfg.podRx, cfg.podTx, g_podOn ? "open" : "off", podCount,
                 (unsigned long)g_podLines, (unsigned long)g_podBad, (unsigned long)g_podUnknown, g_podUnknownKeys[0] ? " keys: " : "", g_podUnknownKeys);
+  if (cfg.rf433) {
+    oatrf::Stats rs = oatrf::stats();
+    Serial.printf("433 MHz receiver (cs %d miso %d sck %d mosi %d gdo0 %d): %s, %d station(s), readings %lu, frames %lu bad-checksum %lu lost-mid-frame %lu held %lu\n",
+                  cfg.rfCs, cfg.rfMiso, cfg.rfSck, cfg.rfMosi, cfg.rfData, g_rfOn ? (oatrf::ccReceiving() ? "CC1101 receiving" : "CC1101 NOT in RX") : "no CC1101",
+                  rfCount(), (unsigned long)g_rfReadings, (unsigned long)rs.frames, (unsigned long)rs.badcrc, (unsigned long)rs.lostMid, (unsigned long)rs.held);
+  } else Serial.println("433 MHz receiver: off");
+#if defined(OAT_LORA_BLE)
+  {
+    oatble::Stats bs = oatble::stats();
+    Serial.printf("bluetooth: %s%s, %d sensor(s); adverts %lu decoded %lu known %lu dropped %lu; values %lu, not sendable %lu, queue full %lu, table full %lu\n",
+                  g_bleOn ? "scanning" : (cfg.ble ? "FAILED to start" : "off"), cfg.bleMacs.length() ? " [allow-list]" : "", srcCount(SRC_BLE),
+                  (unsigned long)bs.seen, (unsigned long)bs.decoded, (unsigned long)bs.matched, (unsigned long)bs.dropped,
+                  (unsigned long)g_bleValues, (unsigned long)g_bleUncoded, (unsigned long)g_bleQueueFull, (unsigned long)g_bleTableFull);
+    if (oatble::unmapped()[0]) Serial.printf("  decoder keys the dictionary does not map: %s\n", oatble::unmapped());
+  }
+#endif
+  Serial.printf("memory: heap %u KB free (lowest %u KB), largest block %u KB", (unsigned)(ESP.getFreeHeap() / 1024), (unsigned)(ESP.getMinFreeHeap() / 1024), (unsigned)(ESP.getMaxAllocHeap() / 1024));
+#if defined(OAT_LORA_BLE)
+  if (g_bleOn) Serial.printf(", ble decode stack headroom %lu of %lu B", (unsigned long)oatble::stackHeadroom(), (unsigned long)oatble::stackBytes());
+#endif
+  Serial.println();
   for (int i = 0; i < MAX_PODS; i++) if (pods[i].used) {
-    Serial.printf("  sub %u %s %s%s%s rssi=%d last=%lus lines=%lu\n", pods[i].sub, pods[i].sid, pods[i].brand, pods[i].model[0] ? " " : "", pods[i].model, pods[i].rssi, (millis() - pods[i].lastMs) / 1000, (unsigned long)pods[i].lines);
+    PodStream& p = pods[i];
+    const char* tag = p.src == SRC_BLE ? "ble" : (p.src == SRC_RF ? "433" : "pod");
+    Serial.printf("  sub %u [%s] %s %s%s%s%s%s rssi=%d last=%lus n=%lu:", p.sub, tag, p.sid, p.brand, p.model[0] ? " " : "", p.model, p.name[0] ? " " : "", p.name, p.rssi, (millis() - p.lastMs) / 1000, (unsigned long)p.lines);
+    for (int j = 0; j < MAX_POD_MEAS; j++) if (p.m[j].code) { const Code* c = codeFor(p.m[j].code); if (c) Serial.printf(" %s=%.2f", c->measurement, p.m[j].last); }
+    Serial.println();
   }
   if (lightMv < 0 && !soilCount) Serial.printf("analog: none declared (suggested pins on this board: light %d, soil %s)\n", SUG_LIGHT_PIN, SUG_SOIL_PINS);
 }
 static void printHelp() {
-  Serial.println("commands: help | status | show | set <key> <value> | scan | read | tx | roster | reboot | factory");
+  Serial.println("commands: help | status | show | set <key> <value> | scan | read | tx | roster | stations | pulses | regs | rssi | reboot | factory");
   Serial.println("keys: cadence(s) freq(MHz) bw(kHz) sf sync(hex) power(dBm) dspin sda scl lightpin soilpins(csv) cal battpin battctrl podrx podtx lineout(on|off)");
+  Serial.println("433 MHz receiver: rf433(on|off) rfcs rfmiso rfsck rfmosi rfdata (a CC1101; rfdata = its GDO0)");
+#if defined(OAT_LORA_BLE)
+  Serial.println("bluetooth: ble on|off (reboot to apply) | set blemacs <MAC,MAC,...> (exact match; `set blemacs -` clears: real sensors only)");
+#endif
   Serial.println("soil calibration, per probe, at the bench: set cal <pin> dry | set cal <pin> wet | set cal <pin> clear | set cal <pin> <dryMv> <wetMv>; no calibration = raw millivolts only");
   Serial.println("the radio keys must match the gateway; -1 disables a pin; analog pins are declared, never guessed");
 }
 static void printShow() {
-  Serial.printf("cadence=%u freq=%.1f bw=%.0f sf=%u sync=0x%02x power=%d dspin=%d sda=%d scl=%d lightpin=%d soilpins=%s cal=%s battpin=%d battctrl=%d podrx=%d podtx=%d lineout=%s\n",
-                cfg.cadence, cfg.freq, cfg.bw, cfg.sf, cfg.sync, cfg.power, cfg.dsPin, cfg.sda, cfg.scl, cfg.lightPin, cfg.soilPins.c_str(), cfg.soilCal.length() ? cfg.soilCal.c_str() : "-", cfg.battPin, cfg.battCtrl, cfg.podRx, cfg.podTx, cfg.lineout ? "on" : "off");
+  Serial.printf("cadence=%u freq=%.1f bw=%.0f sf=%u sync=0x%02x power=%d dspin=%d sda=%d scl=%d lightpin=%d soilpins=%s cal=%s battpin=%d battctrl=%d podrx=%d podtx=%d lineout=%s rf433=%s rfcs=%d rfmiso=%d rfsck=%d rfmosi=%d rfdata=%d\n",
+                cfg.cadence, cfg.freq, cfg.bw, cfg.sf, cfg.sync, cfg.power, cfg.dsPin, cfg.sda, cfg.scl, cfg.lightPin, cfg.soilPins.c_str(), cfg.soilCal.length() ? cfg.soilCal.c_str() : "-", cfg.battPin, cfg.battCtrl, cfg.podRx, cfg.podTx, cfg.lineout ? "on" : "off",
+                cfg.rf433 ? "on" : "off", cfg.rfCs, cfg.rfMiso, cfg.rfSck, cfg.rfMosi, cfg.rfData);
+#if defined(OAT_LORA_BLE)
+  Serial.printf("ble=%s blemacs=%s\n", cfg.ble ? "on" : "off", cfg.bleMacs.length() ? cfg.bleMacs.c_str() : "-");
+#endif
 }
 static bool setKey(const String& k, const String& v) {
   bool radioChanged = false, pinsChanged = false;
@@ -600,6 +868,17 @@ static bool setKey(const String& k, const String& v) {
   else if (k == "podrx")    { cfg.podRx = v.toInt(); saveConfig(); podBegin(); Serial.println(g_podOn ? "pod port open" : "pod port off"); return true; }
   else if (k == "podtx")    { cfg.podTx = v.toInt(); saveConfig(); podBegin(); return true; }
   else if (k == "lineout")  { cfg.lineout = (v == "on" || v == "1" || v == "true"); }
+  else if (k == "rf433" || k == "rfcs" || k == "rfmiso" || k == "rfsck" || k == "rfmosi" || k == "rfdata") {
+    if (k == "rf433") cfg.rf433 = (v == "on" || v == "1" || v == "true");
+    else { int n = v.toInt(); if (n < -1 || n > 48) { Serial.println("pin must be -1..48"); return false; }
+           if (k == "rfcs") cfg.rfCs = n; else if (k == "rfmiso") cfg.rfMiso = n; else if (k == "rfsck") cfg.rfSck = n; else if (k == "rfmosi") cfg.rfMosi = n; else cfg.rfData = n; }
+    saveConfig(); rfBegin(); return true;
+  }
+#if defined(OAT_LORA_BLE)
+  else if (k == "ble")      { cfg.ble = (v == "on" || v == "1" || v == "true"); saveConfig(); Serial.printf("bluetooth %s after a reboot\n", cfg.ble ? "on" : "off"); return true; }
+  else if (k == "blemacs")  { String m = v; m.trim(); if (m == "-" || m == "none") m = ""; m.toUpperCase(); cfg.bleMacs = m; saveConfig(); oatble::setAllowList(cfg.bleMacs.c_str());
+                              Serial.printf("bluetooth allow-list: %s\n", cfg.bleMacs.length() ? cfg.bleMacs.c_str() : "none (real sensors only)"); return true; }
+#endif
   else { Serial.println("unknown key; `help` lists them"); return false; }
   saveConfig();
   if (radioChanged) { bool ok = radio.begin(planFromConfig()); Serial.printf("radio re-init: %s\n", Radio::stateName(radio.lastState)); (void)ok; }
@@ -625,6 +904,22 @@ static void console() {
       else if (cmd == "read")    { sensorsRead(); printStatus(); }
       else if (cmd == "tx")      { sensorsRead(); sendData(); }
       else if (cmd == "roster")  { sendRoster(); }
+#if defined(OAT_LORA_BLE)
+      else if (cmd == "ble")     { if (rest.length()) setKey("ble", rest); else Serial.printf("bluetooth is %s; `ble on|off`\n", cfg.ble ? "on" : "off"); }
+#endif
+      else if (cmd == "stations") {
+        int n = 0;
+        for (int i = 0; i < MAX_PODS; i++) if (pods[i].used && pods[i].src == SRC_RF) {
+          n++; PodStream& p = pods[i];
+          Serial.printf("  %s  sub %u  rssi %d dBm  last %lus ago  readings %lu  window:", p.sid, p.sub, p.rssi, (millis() - p.lastMs) / 1000, (unsigned long)p.lines);
+          for (int j = 0; j < MAX_POD_MEAS; j++) if (p.m[j].n) { const Code* c = codeFor(p.m[j].code); Serial.printf(" %s=%.2f", c ? c->measurement : "?", p.m[j].last); }
+          Serial.println();
+        }
+        if (!n) Serial.println(g_rfOn ? "no 433 MHz station heard yet (an AcuRite 5-in-1 sends every 18 s)" : "the 433 MHz receiver is off or not found (`status`)");
+      }
+      else if (cmd == "pulses")  { oatrf::printPulses(rest, Serial); }
+      else if (cmd == "regs")    { oatrf::printRegs(rest, Serial); }
+      else if (cmd == "rssi")    { oatrf::sampleRssi(rest, Serial); }
       else if (cmd == "reboot")  { ESP.restart(); }
       else if (cmd == "factory") { prefs.begin(NVS_NS, false); prefs.clear(); prefs.end(); Serial.println("cleared; rebooting"); delay(200); ESP.restart(); }
       else Serial.println("unknown command; `help`");
@@ -650,6 +945,10 @@ void setup() {
   sensorsBegin();
   podBegin();
   Serial.printf("[OAT] pod port %s (rx %d tx %d)\n", g_podOn ? "open" : "off", cfg.podRx, cfg.podTx);
+  rfBegin();
+#if defined(OAT_LORA_BLE)
+  bleBegin();
+#endif
   Serial.printf("[OAT] found %d ds18b20, sht30 %s%s, %d soil pin(s), light pin %d\n", dsCount, shts[0].present ? "0x44 " : "", shts[1].present ? "0x45" : "", soilCount, cfg.lightPin);
   Serial.println("[OAT] type `help` for the console");
   randomSeed(g_unitId ^ micros());
@@ -659,6 +958,11 @@ void setup() {
 void loop() {
   console();
   podPoll();
+  rfPoll();
+#if defined(OAT_LORA_BLE)
+  blePoll();
+#endif
+  heardSweep();
   unsigned long now = millis();
   static unsigned long lastDraw = 0;
   if (now - lastDraw > 2000) { lastDraw = now; drawScreen(); }
@@ -668,5 +972,5 @@ void loop() {
     g_nextMs = millis() + (unsigned long)cfg.cadence * 1000UL + (esp_random() % 3000);   // jitter keeps units from lock-stepping
     drawScreen();
   }
-  delay(10);
+  delay(g_rfOn ? 1 : 10);                  // the 433 decoder wants the loop often: RSSI is sampled while a 45 ms frame arrives
 }

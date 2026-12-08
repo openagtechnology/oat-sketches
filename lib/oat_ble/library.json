@@ -1,0 +1,7 @@
+{
+  "name": "oat_ble",
+  "version": "1.0.0",
+  "description": "The BLE Listener's passive scan, Theengs decode and real-sensors-only gate as one shared header: every OAT sketch that hears Bluetooth sensors hears and names them the same way",
+  "frameworks": "arduino",
+  "platforms": "espressif32"
+}

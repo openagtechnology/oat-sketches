@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 Open Agriculture Technology Collective
+// SPDX-License-Identifier: Apache-2.0
 /* =============================================================================
    oat_lora_screen — the Heltec boards' OLED, six short lines
    -----------------------------------------------------------------------------

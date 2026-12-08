@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 Open Agriculture Technology Collective
+# SPDX-License-Identifier: Apache-2.0
 """Assemble the ESP Web Tools manifest.json from whatever merged bins exist.
 
 Usage:  python3 make_manifest.py <version> <dest_dir>

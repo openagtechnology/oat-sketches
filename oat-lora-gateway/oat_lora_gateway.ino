@@ -1,9 +1,11 @@
+// SPDX-FileCopyrightText: 2026 Open Agriculture Technology Collective
+// SPDX-License-Identifier: Apache-2.0
 /* =============================================================================
-   OAT LoRa Gateway  —  v1.1.4
+   OAT LoRa Gateway  —  v1.3.2
    OpenAgricultureTechnology.com  ·  the Sketch Library (Collect layer)
    -----------------------------------------------------------------------------
    The far-field twin of the BLE Listener. An ESP32 with a LoRa radio (Heltec WiFi
-   LoRa 32 V3 or V2) sits where Wi-Fi lives, hears every OAT LoRa Field Node on
+   LoRa 32 V2, V3 or V4) sits where Wi-Fi lives, hears every OAT LoRa Field Node on
    its private 915 MHz channel, claims a slot per sensor, folds the readings, and
    pushes oat-ods to the endpoint you own — the same setup page, Console, push
    engine, heartbeat and signature as every other OAT gateway, all from
@@ -18,6 +20,10 @@
                from a Wi-Fi node keeps its series.
        DATA    folds each reading into its sensor's slot via the codebook; stamps
                the unit's link quality (RSSI, SNR, battery) on every slot it owns.
+       INFO    brand, model and broadcast name for the streams a node hears or is
+               cabled to, and the node's own firmware and board (node 1.5.0+).
+     A roster entry of a sensor kind this build does not know is counted and
+     skipped, never filed under the node's own id.
      A unit that goes silent for 3 of its announced intervals has its slots
      released, so the endpoint sees the absence instead of a frozen last value.
      Readings for a sub-id with no roster entry yet are counted, not filed: a
@@ -27,6 +33,44 @@
    endpoint owns the hardware-to-place map.
 
    CHANGELOG
+     1.3.2  Silence and flat batteries are said, not left to be noticed
+            (2026-12-07). (1) Every stream carries `reporting` = 1 while its
+            readings arrive. A stream silent for 3 of its node's intervals (a
+            Govee whose battery died, a probe pulled) sends `reporting` = 0 once,
+            and 1 again when it returns; a node silent for 3 intervals sends 0
+            on every one of its streams before its slots are released, ten
+            minutes later. Before this a dead sensor simply stopped appearing,
+            and an endpoint had to notice an absence. (2) A Bluetooth or pod
+            stream that reports a battery % also carries `battery_low` (1 at or
+            below the `battlow` setting, 20 % by default; 0 turns it off). A 433
+            station's own battery_low flag is untouched.
+     1.3.1  A node can carry 32 Bluetooth sensors (2026-12-07). The node holds 32
+            heard streams; the gateway kept 24 sub-ids per node, so sensors 24 to
+            32 were dropped here without a word. The ESP32-S3 builds now keep 36
+            per node (the node itself, 32 Bluetooth, room for its wired sensors),
+            and a node's saved roster grows from 512 to 1536 bytes: 32 Govee MACs
+            take about 650, and the old block silently cut the rest off at a
+            reboot. The V2 build stays 12 nodes x 24 (its RAM is full).
+     1.3.0  Every node, today's and tomorrow's (2026-12-07). (1) The INFO frame:
+            brand, model and broadcast name for each pod, station and Bluetooth
+            stream (a Govee arrives as Govee / Thermo-Hygrometer / GVH5075_147D,
+            as on the BLE Listener), and each node's firmware and board, shown in
+            the node table and `nodes`. (2) A roster entry of a sensor kind this
+            build does not know is skipped and counted (`unknown kinds`), never
+            rendered as the node's own id: before this, a newer node's new kind
+            would have mixed its sensor's readings into the node's own stream.
+            (3) Bluetooth sensors from a node 1.5.0 BLE build ride as SK_SERIAL
+            text under their MAC, so they file with their own signal and battery,
+            never the LoRa link's. Nodes before 1.5.0 work unchanged.
+     1.2.0  433 MHz weather stations from field nodes (2026-09-26). A node with a
+            CC1101 hears AcuRite 5-in-1 stations (oat_rf433) and rosters each under
+            the stream id the Radio Sensor Listener uses, as SK_RF433 text; this
+            gateway files it verbatim and stamps AcuRite / Acurite-5n1. Three new
+            codes: rain_total (32), battery_low (33), rssi (34). FIX: pod streams
+            (SK_SERIAL) filed under the node's own unit id, because the stream-id
+            renderer had no case for them; they now file under the id the pod
+            printed, as the 1.1.1 notes always said. A pod's or a station's stream
+            no longer carries the LoRa link's rssi and the node's battery.
      1.1.5  Core 1.2.2: a pod that reports no signal level no longer reaches the
             endpoint as rssi -1 (the pod port passed -1 for "unset"; the core's
             "no level" is oat::NO_RSSI and the line output now omits it). Text
@@ -71,25 +115,27 @@
 #include <oat_lora_screen.h>
 
 #define TIER        "oat-lora-gateway"
-#define FW_SEMVER   "1.1.5"
-#define FW_VERSION  "OAT-LoRa-Gateway/1.1.5"
+#define FW_SEMVER   "1.3.2"
+#define FW_VERSION  "OAT-LoRa-Gateway/1.3.2"
 #define NVS_NS      "oatlgw"
 
-// Table sizes. The campus defaults (32 nodes x 40 sensors, 96 slots) fit the S3;
-// the classic ESP32's static RAM does not hold them, so the V2 env builds a
-// smaller table in platformio.ini. Override with -DOAT_MAX_UNITS / -DOAT_MAX_SUBS.
+// Table sizes. 16 nodes x 36 sub-ids on the S3: a node carries up to 32 Bluetooth
+// streams plus itself and its wired sensors. 1.1.2 cut the old campus table (32 x 40,
+// 96 slots) because it left too small a heap block for TLS. The classic ESP32's
+// static RAM is smaller still, so the V2 env builds 12 x 24 in platformio.ini.
+// Override with -DOAT_MAX_UNITS / -DOAT_MAX_SUBS.
 #ifndef OAT_MAX_UNITS
   #define OAT_MAX_UNITS 16    // field nodes tracked
 #endif
 #ifndef OAT_MAX_SUBS
-  #define OAT_MAX_SUBS  24    // sensors per node (sub-ids)
+  #define OAT_MAX_SUBS  36    // sub-ids per node: itself + 32 Bluetooth + wired
 #endif
 #define MAX_UNITS   OAT_MAX_UNITS
 #define MAX_SUBS    OAT_MAX_SUBS
 
 using namespace oatlora;
 
-struct SubEntry { bool used; uint8_t subId; uint8_t kind; int slot; char streamId[oatcore::ID_LEN]; };
+struct SubEntry { bool used; uint8_t subId; uint8_t kind; bool silent; int slot; unsigned long lastDataMs; char streamId[oatcore::ID_LEN]; };
 // Types used as function parameters or returns must precede the first function:
 // the Arduino builder inserts its auto-generated prototypes there (BUILDING.md).
 #define MAX_GWPODS   16
@@ -103,8 +149,11 @@ struct Unit {
   unsigned long lastSeenMs = 0;
   float    rssi = 0, snr = 0;
   uint8_t  battery = BATT_NA;
-  uint32_t frames = 0, lost = 0, orphanReadings = 0;
+  uint32_t frames = 0, lost = 0, orphanReadings = 0, unknownKinds = 0;
   bool     gone = false;
+  unsigned long goneMs = 0; bool released = false;   // slots are released RELEASE_AFTER_MS after the reporting=0 went out
+  char     fw[INFO_TEXT_MAX + 1] = {0};     // the node's FW_VERSION, from its INFO frame (node 1.5.0+)
+  char     board[INFO_TEXT_MAX + 1] = {0};
   SubEntry subs[MAX_SUBS];
 };
 static Unit units[MAX_UNITS];
@@ -113,7 +162,7 @@ static Screen screen;
 static uint32_t g_lastUnit = 0; static float g_lastRssi = 0; static unsigned long g_lastFrameMs = 0;
 static volatile bool g_rxFlag = false;
 static volatile uint32_t g_irqs = 0;
-static uint32_t g_rxFrames = 0, g_rxBad = 0, g_rxRoster = 0, g_rxData = 0;
+static uint32_t g_rxFrames = 0, g_rxBad = 0, g_rxRoster = 0, g_rxData = 0, g_rxInfo = 0;
 static char g_lastBad[24] = {0};
 
 static void IRAM_ATTR onRx() { g_rxFlag = true; g_irqs++; }
@@ -131,6 +180,9 @@ static bool setBw(const String& v, String& why)   { float b = v.toFloat(); if (b
 static bool setSf(const String& v, String& why)   { int s = v.toInt(); if (s < 7 || s > 12) { why = "spreading factor must be 7..12"; return false; } g_plan.sf = s; return true; }
 static bool setSync(const String& v, String& why) { long s = strtol(v.c_str(), nullptr, 16); if (s < 0 || s > 255 || s == 0x34) { why = "sync word is one hex byte, and never 34 (LoRaWAN)"; return false; } g_plan.syncWord = (uint8_t)s; return true; }
 
+static int g_battLow = 20;   // % at or below which a stream's battery_low is 1; 0 = off
+static String getBattLow() { return String(g_battLow); }
+static bool setBattLow(const String& v, String& why) { int b = v.toInt(); if (b < 0 || b > 90) { why = "a battery % from 0 to 90 (0 turns battery_low off)"; return false; } g_battLow = b; return true; }
 static String getPodRx(); static String getPodTx();
 static bool setPodRx(const String& v, String& why); static bool setPodTx(const String& v, String& why);
 static const oatcore::Field FIELDS[] = {
@@ -140,6 +192,7 @@ static const oatcore::Field FIELDS[] = {
   { "sync", "Sync word (hex)", "Your private network's word, 12 by default. Must match the nodes.", getSync, setSync },
   { "podrx", "Pod port RX (GPIO)", "A board cabled here that prints oat-line files its streams directly. -1 disables.", getPodRx, setPodRx },
   { "podtx", "Pod port TX (GPIO)", "Optional; -1 for none.", getPodTx, setPodTx },
+  { "battlow", "Battery low at (%)", "A Bluetooth or pod sensor reporting this battery % or less sends battery_low = 1. 0 turns it off.", getBattLow, setBattLow },
 };
 
 // ---------------------------------------------------------------------------
@@ -162,7 +215,7 @@ static SubEntry* subFor(Unit& u, uint8_t subId, bool create) {
     if (!u.subs[i].used && freeIdx < 0) freeIdx = i;
   }
   if (!create || freeIdx < 0) return nullptr;
-  SubEntry& s = u.subs[freeIdx]; s.used = true; s.subId = subId; s.kind = 0; s.slot = -1; s.streamId[0] = 0;
+  SubEntry& s = u.subs[freeIdx]; s.used = true; s.subId = subId; s.kind = 0; s.silent = false; s.slot = -1; s.lastDataMs = 0; s.streamId[0] = 0;
   return &s;
 }
 static void stampProvenance(int slot, uint8_t kind) {
@@ -172,6 +225,7 @@ static void stampProvenance(int slot, uint8_t kind) {
     case SK_ANALOG:  oatcore::slotMeta(slot, "", "ADC"); break;
     case SK_NODE:    oatcore::slotMeta(slot, "Heltec", "LoRa field node"); break;
     case SK_SERIAL:  oatcore::slotMeta(slot, "", "serial pod"); break;
+    case SK_RF433:   oatcore::slotMeta(slot, "AcuRite", "Acurite-5n1"); break;   // oat_rf433 decodes the 5-in-1 only
   }
 }
 
@@ -179,11 +233,14 @@ static void stampProvenance(int slot, uint8_t kind) {
 // Key "r<unit hex>" = a blob of (sub, kind, idLen, id...) entries; key "units" =
 // CSV of the unit ids known. Unchanged blobs cost no flash write: NVS compares.
 static void rosterKey(uint32_t id, char* key, size_t n) { snprintf(key, n, "r%08lx", (unsigned long)id); }
+// 36 entries of (3 + a 17-character MAC) is 720 bytes; 1536 leaves room for longer ids.
+#define ROSTER_BLOB 1536
+static uint8_t g_rosterBlob[ROSTER_BLOB];   // static: kept off the loop task's stack
 static void rosterSave(Unit& u) {
-  uint8_t blob[512]; size_t n = 0;
+  uint8_t* blob = g_rosterBlob; const size_t cap = sizeof(g_rosterBlob); size_t n = 0;
   for (int j = 0; j < MAX_SUBS; j++) {
     SubEntry& s = u.subs[j]; if (!s.used || !s.streamId[0]) continue;
-    uint8_t l = strlen(s.streamId); if (n + 3 + l > sizeof(blob)) break;
+    uint8_t l = strlen(s.streamId); if (n + 3 + l > cap) break;
     blob[n++] = s.subId; blob[n++] = s.kind; blob[n++] = l; memcpy(blob + n, s.streamId, l); n += l;
   }
   char key[12]; rosterKey(u.id, key, sizeof(key));
@@ -199,7 +256,7 @@ static void rosterRestoreAll() {
   for (char* hex = strtok(list, ","); hex; hex = strtok(nullptr, ",")) {
     uint32_t id = (uint32_t)strtoul(hex, nullptr, 16);
     char key[12]; rosterKey(id, key, sizeof(key));
-    uint8_t blob[512]; size_t n = oatcore::blobLoad(key, blob, sizeof(blob));
+    uint8_t* blob = g_rosterBlob; size_t n = oatcore::blobLoad(key, blob, sizeof(g_rosterBlob));
     if (!n) continue;
     Unit* u = unitFor(id, true); if (!u) continue;
     u->lastSeenMs = millis(); u->gone = true;              // known, not yet heard this boot
@@ -216,8 +273,14 @@ static void rosterRestoreAll() {
   if (restored) Serial.printf("[lora] restored %d node roster(s) from flash\n", restored);
 }
 
+// The sensor kinds this build renders. Anything else is a node newer than this
+// gateway: skip it and count it, because streamIdFor() falls back to the node's own
+// id and its readings would be folded into the node's stream.
+static bool knownKind(uint8_t k) { return k >= SK_DS18B20 && k <= SK_SERIAL; }
+
 static void fileRoster(Unit& u, const uint8_t* d, size_t n, const Header& h) {
   eachRoster(d, n, h, [&](uint8_t subId, uint8_t kind, const uint8_t* id, uint8_t idLen) {
+    if (!knownKind(kind)) { u.unknownKinds++; return; }
     SubEntry* s = subFor(u, subId, true);
     if (!s) return;
     char sid[oatcore::ID_LEN];
@@ -225,11 +288,27 @@ static void fileRoster(Unit& u, const uint8_t* d, size_t n, const Header& h) {
     if (s->slot >= 0 && strcmp(s->streamId, sid) == 0) return;        // unchanged
     if (s->slot >= 0) oatcore::release(s->slot);                        // sub-id re-used for a different part
     strncpy(s->streamId, sid, sizeof(s->streamId) - 1); s->streamId[sizeof(s->streamId) - 1] = 0;
-    s->kind = kind;
+    s->kind = kind; s->silent = false; s->lastDataMs = 0;              // a new part: no history of silence
     s->slot = oatcore::slotFor(s->streamId, s->streamId);
     if (s->slot >= 0) stampProvenance(s->slot, kind);
   });
   rosterSave(u);
+}
+
+// `reporting` is a state on every stream: 1 while readings arrive, 0 once when they
+// stop. Folded with each reading, so the measurement already holds its place in the
+// slot when the 0 has to go out (a slot keeps six measurements; a Govee uses four).
+static void markReporting(Unit& u, SubEntry& s) {
+  if (s.slot < 0) return;
+  s.lastDataMs = millis();
+  if (s.silent) { s.silent = false; Serial.printf("[lora] %s reporting again\n", s.streamId); }
+  oatcore::fold(s.slot, "reporting", "", oat::KIND_STATE, 1.0);
+}
+static void markSilent(SubEntry& s) {
+  if (s.slot < 0 || s.silent || !s.lastDataMs) return;   // never reported: nothing to say
+  s.silent = true;
+  oatcore::fold(s.slot, "reporting", "", oat::KIND_STATE, 0.0);
+  Serial.printf("[lora] %s stopped reporting\n", s.streamId);
 }
 
 static void fileData(Unit& u, const uint8_t* d, size_t n, const Header& h) {
@@ -239,15 +318,51 @@ static void fileData(Unit& u, const uint8_t* d, size_t n, const Header& h) {
     SubEntry* s = subFor(u, subId, false);
     if (!c) return;                                                     // a code this build does not know: skip, never guess
     if (!s || s->slot < 0) { u.orphanReadings++; return; }              // no roster yet: counted, not filed
-    oatcore::slotLink(s->slot, (int)lroundf(u.rssi), batt);
-    oatcore::fold(s->slot, c->measurement, c->unit, c->kind, decodeValue(*c, raw));
+    // A pod or a 433 station is not the LoRa link: the node's rssi and battery are
+    // not its own. A station's signal level arrives as its own `rssi` reading.
+    if (s->kind == SK_SERIAL || s->kind == SK_RF433) oatcore::slotLink(s->slot, oat::NO_RSSI, -1);
+    else oatcore::slotLink(s->slot, (int)lroundf(u.rssi), batt);
+    double v = decodeValue(*c, raw);
+    oatcore::fold(s->slot, c->measurement, c->unit, c->kind, v);
+    if (code == 7 && g_battLow > 0 && (s->kind == SK_SERIAL || s->kind == SK_RF433))
+      oatcore::fold(s->slot, "battery_low", "", oat::KIND_STATE, v <= g_battLow ? 1.0 : 0.0);
+    markReporting(u, *s);
   });
   // Link quality is the gateway's own measurement of this unit, folded onto the unit's node stream.
   SubEntry* node = subFor(u, 0, false);
   if (node && node->slot >= 0) {
     oatcore::fold(node->slot, "rssi", "dBm", oat::KIND_GAUGE, u.rssi);
     oatcore::fold(node->slot, "snr",  "dB",  oat::KIND_GAUGE, u.snr);
+    markReporting(u, *node);
   }
+}
+
+// INFO: words for streams already rostered. A node sends a stream's brand, model and
+// name one after another, so they are gathered per sub-id and stamped together.
+static void fileInfo(Unit& u, const uint8_t* d, size_t n, const Header& h) {
+  int curSub = -1; char brand[INFO_TEXT_MAX + 1] = {0}, model[INFO_TEXT_MAX + 1] = {0}, name[INFO_TEXT_MAX + 1] = {0};
+  auto flush = [&]() {
+    if (curSub < 0) return;
+    SubEntry* s = subFor(u, (uint8_t)curSub, false);
+    if (s && s->slot >= 0 && (brand[0] || model[0])) oatcore::slotMeta(s->slot, brand, model);
+    if (s && s->slot >= 0 && name[0]) oatcore::slotName(s->slot, name);
+    brand[0] = model[0] = name[0] = 0;
+  };
+  eachRoster(d, n, h, [&](uint8_t subId, uint8_t key, const uint8_t* text, uint8_t len) {
+    if ((int)subId != curSub) { flush(); curSub = subId; }
+    char t[INFO_TEXT_MAX + 1]; uint8_t l = len > INFO_TEXT_MAX ? INFO_TEXT_MAX : len;
+    for (uint8_t i = 0; i < l; i++) { char c = (char)text[i]; t[i] = (c >= 32 && c < 127) ? c : '?'; }
+    t[l] = 0;
+    switch (key) {
+      case INFO_BRAND:    strcpy(brand, t); break;
+      case INFO_MODEL:    strcpy(model, t); break;
+      case INFO_NAME:     strcpy(name, t); break;
+      case INFO_FIRMWARE: if (subId == 0) strcpy(u.fw, t); break;
+      case INFO_BOARD:    if (subId == 0) strcpy(u.board, t); break;
+      default: break;                                   // a newer key: ignored
+    }
+  });
+  flush();
 }
 
 static void handleFrame(const uint8_t* d, size_t n) {
@@ -268,27 +383,44 @@ static void handleFrame(const uint8_t* d, size_t n) {
   g_rxFrames++;
   if (h.kind == FRAME_ROSTER)    { g_rxRoster++; fileRoster(u, d, n, h); }
   else if (h.kind == FRAME_DATA) { g_rxData++;   fileData(u, d, n, h); }
+  else if (h.kind == FRAME_INFO) { g_rxInfo++;   fileInfo(u, d, n, h); }
   else { g_rxBad++; strncpy(g_lastBad, "kind", sizeof(g_lastBad) - 1); }
 }
 
-// Silence handling: after MISSED_BEFORE_GONE announced intervals, release the
-// unit's slots. The roster is kept, so the next frame files straight back in.
+// Silence handling. A stream whose node is still heard but whose own readings have
+// stopped for MISSED_BEFORE_GONE intervals says reporting = 0. A node silent that long
+// says reporting = 0 on every stream, and its slots are released RELEASE_AFTER_MS later
+// (after the 0 has been pushed). The roster is kept, so the next frame files straight back in.
+#define RELEASE_AFTER_MS (10UL * 60UL * 1000UL)
 static void sweepAbsent() {
   static unsigned long last = 0;
   if (millis() - last < 5000) return;
   last = millis();
   for (int i = 0; i < MAX_UNITS; i++) {
     Unit& u = units[i];
-    if (!u.used || u.gone || !u.intervalSec) continue;
-    if (millis() - u.lastSeenMs > (unsigned long)u.intervalSec * 1000UL * MISSED_BEFORE_GONE) {
-      for (int j = 0; j < MAX_SUBS; j++) if (u.subs[j].used && u.subs[j].slot >= 0) oatcore::release(u.subs[j].slot);
-      u.gone = true;
-      Serial.printf("[lora] unit %08lx silent for %u intervals: released\n", (unsigned long)u.id, MISSED_BEFORE_GONE);
+    if (!u.used || !u.intervalSec) continue;
+    unsigned long limit = (unsigned long)u.intervalSec * 1000UL * MISSED_BEFORE_GONE;
+    if (u.gone) {
+      if (!u.released && millis() - u.goneMs > RELEASE_AFTER_MS) {
+        for (int j = 0; j < MAX_SUBS; j++) if (u.subs[j].used && u.subs[j].slot >= 0) { oatcore::release(u.subs[j].slot); u.subs[j].slot = -1; }
+        u.released = true;
+      }
+      continue;
+    }
+    if (millis() - u.lastSeenMs > limit) {
+      for (int j = 0; j < MAX_SUBS; j++) if (u.subs[j].used) markSilent(u.subs[j]);
+      u.gone = true; u.goneMs = millis(); u.released = false;
+      Serial.printf("[lora] unit %08lx silent for %u intervals: reporting = 0 sent, slots released in 10 min\n", (unsigned long)u.id, MISSED_BEFORE_GONE);
+      continue;
+    }
+    for (int j = 0; j < MAX_SUBS; j++) {
+      SubEntry& s = u.subs[j];
+      if (s.used && s.subId != 0 && !s.silent && s.lastDataMs && millis() - s.lastDataMs > limit) markSilent(s);
     }
   }
-  // A released slot needs re-claiming on return.
 }
 static void reclaimIfBack(Unit& u) {
+  u.released = false;
   for (int j = 0; j < MAX_SUBS; j++) {
     SubEntry& s = u.subs[j];
     if (!s.used || !s.streamId[0]) continue;
@@ -462,14 +594,17 @@ static void sensorRescan()  { radioBegin(); }
 
 static String statusHtml() {
   String p = "<div class='muted'>Radio " + String(Radio::stateName(radio.lastState)) + " &middot; " + String(g_plan.freqMHz, 1) + " MHz &middot; bw " + String((int)g_plan.bwKHz) + " &middot; SF" + String(g_plan.sf) + " &middot; sync " + getSync() + "</div>";
-  p += "<table class='tbl'><tr><th>Field node</th><th>Sensors</th><th>Signal</th><th>Battery</th><th>Every</th><th>Last heard</th><th>Frames</th></tr>";
+  p += "<table class='tbl'><tr><th>Field node</th><th>Firmware</th><th>Sensors</th><th>Signal</th><th>Battery</th><th>Every</th><th>Last heard</th><th>Frames</th></tr>";
   int shown = 0;
   for (int i = 0; i < MAX_UNITS; i++) {
     Unit& u = units[i]; if (!u.used) continue; shown++;
     int nsub = 0; for (int j = 0; j < MAX_SUBS; j++) if (u.subs[j].used && u.subs[j].subId != 0) nsub++;
     char id[12]; snprintf(id, sizeof(id), "%08lx", (unsigned long)u.id);
     unsigned long age = (millis() - u.lastSeenMs) / 1000;
-    p += "<tr><td>" + String(id) + (u.gone ? " <span class='bad'>silent</span>" : "") + "</td><td>" + String(nsub) +
+    String fw = u.fw[0] ? String(u.fw) : String("before 1.5.0");
+    int slash = fw.indexOf('/'); if (slash > 0) fw = fw.substring(slash + 1) + (fw.indexOf("BLE") >= 0 ? " BLE" : "");
+    p += "<tr><td>" + String(id) + (u.gone ? " <span class='bad'>silent</span>" : "") + "</td><td>" + fw + (u.board[0] ? " <span class='muted'>" + String(u.board) + "</span>" : "") + "</td><td>" + String(nsub) +
+         (u.unknownKinds ? " <span class='bad'>(" + String(u.unknownKinds) + " of an unknown kind: update this gateway)</span>" : "") +
          (u.orphanReadings ? " <span class='muted'>(" + String(u.orphanReadings) + " waiting for roster)</span>" : "") +
          "</td><td>" + String(u.rssi, 0) + " dBm / " + String(u.snr, 1) + " dB</td><td>" + (u.battery == BATT_NA ? String("&mdash;") : String(u.battery) + "%") +
          "</td><td>" + (u.intervalSec ? String(u.intervalSec) + " s" : String("?")) + "</td><td>" + String(age) + "s ago</td><td>" + String(u.frames) +
@@ -487,18 +622,19 @@ static String statusHtml() {
     p += "</table>";
   }
   if (!shown) p += "<p class='bad'>Nothing heard yet. A field node transmits on its cadence (three minutes by default) and sends its roster first, so give it one cycle. If it stays empty: the node's radio plan (frequency, bandwidth, spreading factor, sync word) must match the four settings above exactly, then check both antennas.</p>";
-  p += "<div class='muted'>Frames " + String(g_rxFrames) + " &middot; roster " + String(g_rxRoster) + " &middot; data " + String(g_rxData) + " &middot; rejected " + String(g_rxBad) + (g_lastBad[0] ? " (last: " + String(g_lastBad) + ")" : "") +
+  p += "<div class='muted'>Frames " + String(g_rxFrames) + " &middot; roster " + String(g_rxRoster) + " &middot; data " + String(g_rxData) + " &middot; info " + String(g_rxInfo) + " &middot; rejected " + String(g_rxBad) + (g_lastBad[0] ? " (last: " + String(g_lastBad) + ")" : "") +
        " &middot; pod port " + (g_podOn ? "rx " + String(g_podRx) + ", " + String(g_podLines) + " line(s), " + String(g_podBad) + " bad" : String("off")) + "</div>";
   return p;
 }
 static String statusText() {
-  String s = "lora radio=" + String(Radio::stateName(radio.lastState)) + " (" + String(Radio::femName(radio.fem)) + ") irqs=" + String(g_irqs) + " frames=" + String(g_rxFrames) + " roster=" + String(g_rxRoster) + " data=" + String(g_rxData) + " bad=" + String(g_rxBad) + "\n";
+  String s = "lora radio=" + String(Radio::stateName(radio.lastState)) + " (" + String(Radio::femName(radio.fem)) + ") irqs=" + String(g_irqs) + " frames=" + String(g_rxFrames) + " roster=" + String(g_rxRoster) + " data=" + String(g_rxData) + " info=" + String(g_rxInfo) + " bad=" + String(g_rxBad) + "\n";
   for (int i = 0; i < MAX_UNITS; i++) {
     Unit& u = units[i]; if (!u.used) continue;
     char id[12]; snprintf(id, sizeof(id), "%08lx", (unsigned long)u.id);
     s += "unit " + String(id) + (u.gone ? " SILENT" : "") + " rssi=" + String(u.rssi, 0) + " snr=" + String(u.snr, 1) + " batt=" + (u.battery == BATT_NA ? String("-") : String(u.battery)) +
-         " every=" + String(u.intervalSec) + "s last=" + String((millis() - u.lastSeenMs) / 1000) + "s frames=" + String(u.frames) + " lost=" + String(u.lost) + " orphans=" + String(u.orphanReadings) + "\n";
-    for (int j = 0; j < MAX_SUBS; j++) if (u.subs[j].used) s += "  sub " + String(u.subs[j].subId) + " " + String(u.subs[j].streamId) + " slot " + String(u.subs[j].slot) + "\n";
+         " every=" + String(u.intervalSec) + "s last=" + String((millis() - u.lastSeenMs) / 1000) + "s frames=" + String(u.frames) + " lost=" + String(u.lost) + " orphans=" + String(u.orphanReadings) +
+         " unknown-kinds=" + String(u.unknownKinds) + " fw=" + (u.fw[0] ? String(u.fw) : String("(before 1.5.0)")) + (u.board[0] ? " board=" + String(u.board) : String("")) + "\n";
+    for (int j = 0; j < MAX_SUBS; j++) if (u.subs[j].used) s += "  sub " + String(u.subs[j].subId) + " " + String(u.subs[j].streamId) + " slot " + String(u.subs[j].slot) + (u.subs[j].silent ? " SILENT" : "") + "\n";
   }
   s += "pod port " + (g_podOn ? "rx=" + String(g_podRx) + " tx=" + String(g_podTx) + " lines=" + String(g_podLines) + " bad=" + String(g_podBad) : String("off")) + "\n";
   for (int i = 0; i < MAX_GWPODS; i++) if (gpods[i].used)

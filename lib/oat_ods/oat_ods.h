@@ -42,10 +42,10 @@ constexpr long NO_RSSI = 2147483647L;   // sentinel: omit rssi when unset
 // so a replacement board re-announces the same id and its streams resume.
 struct Device {
   const char* gateway_id = "";   // e.g. "oat-greenhouse-2"
-  const char* farm_id    = "";   // the OPERATOR this node belongs to. One grower with ten
-                                 // nodes is one farm_id and ten gateway_ids, which is the
-                                 // grouping an endpoint needs to answer "whose is this?"
-                                 // without inferring it from node names. ("" omits.)
+  const char* farm_id    = "";   // the FARM this node is at: a place, the root of the place
+                                 // tree. One Farm with ten nodes is one farm_id and ten
+                                 // gateway_ids; the company (operator) is an endpoint
+                                 // record above its Farms, never sent. ("" omits.) D#816
   const char* tier       = "";   // "oat-ble-listener" | "oat-1wire" | "home_assistant" ...
   const char* fw         = "";   // "oat-ble-listener/1.0.0"
   // Hardware provenance — the node-level twin of source.physical_id (the efuse-MAC

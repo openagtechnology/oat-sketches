@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 Open Agriculture Technology Collective
+// SPDX-License-Identifier: Apache-2.0
 /* =============================================================================
    oat_lora_frame — the OAT over-air frame for a private 915 MHz sensor LAN
    -----------------------------------------------------------------------------
@@ -11,7 +13,7 @@
    node's behalf — the same path the BLE Listener already takes. Nothing here is a
    protocol: no handshake, no ack, no routing. UDP semantics on radio.
 
-   TWO FRAME KINDS, ONE HEADER
+   THREE FRAME KINDS, ONE HEADER
 
      DATA    readings: N x { sub-id, measurand code, int16 scaled value }
      ROSTER  the sub-id -> hardware-id map, so DATA frames carry a 1-byte sub-id
@@ -54,6 +56,19 @@ static const uint8_t  MAGIC          = 0x4F;
 static const uint8_t  FRAME_VERSION  = 1;
 static const uint8_t  FRAME_DATA     = 1;
 static const uint8_t  FRAME_ROSTER   = 2;
+// INFO (2026-12-07): words about a stream the codebook cannot carry — whose device it
+// is, what it calls itself, which firmware the node runs. Same entry layout as a
+// roster entry, with an INFO_* key where the roster has a sensor kind:
+//   sub-id u8 · key u8 · text length u8 · text bytes
+// Sent after each roster. A gateway older than 1.3.0 counts the frame as rejected
+// ("kind") and files nothing from it, so it is safe on the air before gateways update.
+static const uint8_t  FRAME_INFO     = 3;
+static const uint8_t  INFO_BRAND     = 1;   // "Govee", "Sensirion"
+static const uint8_t  INFO_MODEL     = 2;   // "Thermo-Hygrometer", "H5072/75"
+static const uint8_t  INFO_NAME      = 3;   // the name the device broadcasts about itself ("GVH5075_147D")
+static const uint8_t  INFO_FIRMWARE  = 4;   // sub 0 only: the node's FW_VERSION ("OAT-LoRa-Field-Node/1.5.0")
+static const uint8_t  INFO_BOARD     = 5;   // sub 0 only: the board the image was built for
+static const uint8_t  INFO_TEXT_MAX  = 32;  // longer text is cut; an id never rides here
 static const uint8_t  BATT_NA        = 0xFF;
 static const size_t   HEADER_LEN     = 11;
 static const size_t   CRC_LEN        = 2;
@@ -82,10 +97,16 @@ enum SensorKind : uint8_t {
   SK_HX711   = 11,  // id = 1-byte data pin        -> "<unit hex>:hx<pin>"
   SK_SERIAL  = 13,  // id = the stream id STRING a pod printed on the node's serial port (oat-line
                     // grammar), carried verbatim, <= 24 bytes -> that string. The pod owns the id.
-  SK_RF433   = 12,  // id = station model code + station id -> "rf433:<model>:<id>"
-                    // A 433/915 MHz weather station (Acurite, Fine Offset, LaCrosse ...) heard by
-                    // a receiver on the node. Like BLE: not wired, identified by what it broadcasts,
-                    // may come and go. The station's own id is the stream id, never the node's.
+                    // Since node 1.5.0 also a Bluetooth sensor the node heard, by its MAC
+                    // ("A4:C1:38:60:14:7D", the BLE Listener's id): any stream the node names
+                    // in text and does not own. Its brand/model/name ride the INFO frame.
+  SK_RF433   = 12,  // id = the station's stream id STRING, carried verbatim, <= 24 bytes -> that string
+                    // A 433 MHz weather station heard by a receiver on the node (oat_rf433: AcuRite
+                    // 5-in-1 through a CC1101 or a bare receiver). Like BLE: not wired, identified by
+                    // what it broadcasts, may come and go. The id is the one the Radio Sensor Listener
+                    // files it under ("acurite-5n1:748-A"), so a station heard by a listener and by a
+                    // LoRa node is ONE stream. (Reserved 2026-09-05 as "rf433:<model>:<id>" in hex;
+                    // first used 2026-09-26, when the string form replaced it before any data existed.)
 };
 
 struct Code {
@@ -134,6 +155,10 @@ static const Code CODES[] = {
   { 29, "uv_index",        "",      oat::KIND_CONTINUOUS,  10.0f, "", "" },
   { 30, "wind_gust",       "m/s",   oat::KIND_GAUGE,      100.0f, "", "" },   // max, not mean
   { 31, "rain_rate",       "mm/h",  oat::KIND_CONTINUOUS,  10.0f, "", "" },
+  // 2026-09-26, for 433 MHz stations on a field node (the listener's vocabulary).
+  { 32, "rain_total",      "mm",    oat::KIND_CUMULATIVE,   5.0f, "", "" },   // the station's running count: 0.2 mm steps to 6553 mm (an Iris counter tops out ~4160)
+  { 33, "battery_low",     "",      oat::KIND_STATE,        1.0f, "", "" },   // 1 = the station says its battery is low
+  { 34, "rssi",            "dBm",   oat::KIND_GAUGE,        1.0f, "", "" },   // the signal level the node's receiver measured for that station
 };
 static const size_t CODES_N = sizeof(CODES) / sizeof(CODES[0]);
 
@@ -269,7 +294,14 @@ inline void streamIdFor(uint32_t unitId, uint8_t sensorKind, const uint8_t* id, 
     case SK_PULSE:   snprintf(out, outLen, "%08lx:p%u", (unsigned long)unitId, idLen ? id[0] : 0); break;
     case SK_CONTACT: snprintf(out, outLen, "%08lx:c%u", (unsigned long)unitId, idLen ? id[0] : 0); break;
     case SK_HX711:   snprintf(out, outLen, "%08lx:hx%u", (unsigned long)unitId, idLen ? id[0] : 0); break;
-    case SK_RF433:   snprintf(out, outLen, "rf433:%s", hex); break;   // model code byte then the station's id bytes
+    case SK_SERIAL:                                                   // both carry the stream id text verbatim
+    case SK_RF433: {
+      size_t n = 0;
+      for (uint8_t i = 0; i < idLen && n + 1 < outLen; i++) { char c = (char)id[i]; if (c > 32 && c < 127) out[n++] = c; }
+      out[n] = 0;
+      if (!n) snprintf(out, outLen, "%08lx", (unsigned long)unitId);
+      break;
+    }
     default:         snprintf(out, outLen, "%08lx", (unsigned long)unitId); break;
   }
 }
