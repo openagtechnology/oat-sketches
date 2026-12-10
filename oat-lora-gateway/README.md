@@ -120,6 +120,10 @@ status page, derived from the sequence numbers.
 | Heltec WiFi LoRa 32 **V3** | ESP32-S3 · SX1262 | beta — boots, radio ok | 1.8 V TCXO and DIO2 RF switch configured. |
 | Heltec WiFi LoRa 32 **V2 / V2.1** | ESP32 (classic) · SX1276 | beta — boots, radio ok | The classic chip's RAM holds a smaller table: 12 nodes × 24 sensors. CP2102 USB, may need a driver. |
 
+The tested row was earned on 1.3.2 and earlier. Version 1.3.3 (2026-12-10) was
+checked off the board by a host test of the node table, and has not yet run on
+our bench.
+
 *Tested* means a reading reached the endpoint on that board. Booting is not
 testing, and "radio ok" is not testing.
 
@@ -169,6 +173,20 @@ so your endpoint cannot tell a LoRa probe from a wired one.
   pulled) sends `reporting` = 0 once; a silent node sends 0 on every stream and
   its streams are released ten minutes later. The next frame files straight
   back in, with `reporting` = 1 (1.3.2).
+- **One sensor, two nodes.** A Bluetooth sensor in range of two field nodes is
+  one stream: both nodes deliver it under the sensor's own MAC. It says
+  `reporting` = 0 only when neither node hears it, and it keeps filing when one
+  of the two nodes is switched off (1.3.3; before that, the node that stopped
+  took the stream down with it until the gateway restarted).
+- **Sixteen nodes, and room for a new one.** The gateway keeps up to sixteen
+  field nodes, heard or remembered from flash. When the table is full, the node
+  silent longest gives up its place to a new one (1.3.3).
+- **Whose nodes it hears.** Every OAT node on the same frequency, bandwidth,
+  spreading factor and `sync` value, whoever owns it. Two farms within radio
+  range of each other should set different frequencies (the surest separation)
+  or different `sync` values. The Farm ID on the
+  setup page is what tells your endpoint which farm this gateway's readings
+  belong to.
 - **Rosters survive a reboot.** Each node's tag-to-id map is kept in the
   gateway's flash, so a gateway restart does not go deaf for five node cycles
   waiting for the next roster. A node's own stream (its unit id) never needs one.

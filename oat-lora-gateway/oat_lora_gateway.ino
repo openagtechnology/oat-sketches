@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Open Agriculture Technology Collective
 // SPDX-License-Identifier: Apache-2.0
 /* =============================================================================
-   OAT LoRa Gateway  —  v1.3.2
+   OAT LoRa Gateway  —  v1.3.3
    OpenAgricultureTechnology.com  ·  the Sketch Library (Collect layer)
    -----------------------------------------------------------------------------
    The far-field twin of the BLE Listener. An ESP32 with a LoRa radio (Heltec WiFi
@@ -33,6 +33,23 @@
    endpoint owns the hardware-to-place map.
 
    CHANGELOG
+     1.3.3  One sensor heard through two nodes, and a full node table (2026-12-10).
+            (1) A Bluetooth sensor in range of two field nodes files under one
+            stream id, so both nodes' entries hold the same slot. Before this,
+            when one of the two nodes went silent the gateway sent `reporting`
+            = 0 on that sensor while the other node was still delivering it,
+            and ten minutes later released the slot from under the node still
+            using it: the sensor stopped filing until a reboot, and the freed
+            slot could be claimed by a different sensor. Now a slot says
+            `reporting` = 0, and is released, only when the last node carrying
+            it has stopped. (2) The table holds 16 nodes, heard or remembered
+            from flash, and a node that never came back kept its place for
+            good. When the table is full, the node silent longest now gives up
+            its place and its saved roster to the newcomer. This matters with
+            field node 1.5.2, which changes every node's id: the old id is
+            left behind as a silent entry. Found from the same field report
+            (two nodes on one bench hearing the same Govee; unit ids that
+            repeat across a batch of boards).
      1.3.2  Silence and flat batteries are said, not left to be noticed
             (2026-12-07). (1) Every stream carries `reporting` = 1 while its
             readings arrive. A stream silent for 3 of its node's intervals (a
@@ -115,8 +132,8 @@
 #include <oat_lora_screen.h>
 
 #define TIER        "oat-lora-gateway"
-#define FW_SEMVER   "1.3.2"
-#define FW_VERSION  "OAT-LoRa-Gateway/1.3.2"
+#define FW_SEMVER   "1.3.3"
+#define FW_VERSION  "OAT-LoRa-Gateway/1.3.3"
 #define NVS_NS      "oatlgw"
 
 // Table sizes. 16 nodes x 36 sub-ids on the S3: a node carries up to 32 Bluetooth
@@ -218,6 +235,25 @@ static SubEntry* subFor(Unit& u, uint8_t subId, bool create) {
   SubEntry& s = u.subs[freeIdx]; s.used = true; s.subId = subId; s.kind = 0; s.silent = false; s.slot = -1; s.lastDataMs = 0; s.streamId[0] = 0;
   return &s;
 }
+// One sensor can reach this gateway through two nodes: a Govee in range of both
+// files under one stream id, so both nodes' entries hold the same slot. A slot is
+// released, and says reporting = 0, only when the last node carrying it has stopped.
+static bool slotHeldByAnother(const SubEntry& me, bool reportingOnly) {
+  if (me.slot < 0) return false;
+  for (int i = 0; i < MAX_UNITS; i++) {
+    if (!units[i].used) continue;
+    for (int j = 0; j < MAX_SUBS; j++) {
+      const SubEntry& s = units[i].subs[j];
+      if (&s == &me || !s.used || s.slot != me.slot) continue;
+      if (!reportingOnly || (!s.silent && s.lastDataMs)) return true;
+    }
+  }
+  return false;
+}
+static void letGo(SubEntry& s) {
+  if (s.slot >= 0 && !slotHeldByAnother(s, false)) oatcore::release(s.slot);
+  s.slot = -1;
+}
 static void stampProvenance(int slot, uint8_t kind) {
   switch (kind) {
     case SK_DS18B20: oatcore::slotMeta(slot, "Analog Devices", "DS18B20"); break;
@@ -249,6 +285,36 @@ static void rosterSave(Unit& u) {
   if (!strstr(list, key + 1)) {
     if (ln + 10 < sizeof(list)) { if (ln) strcat(list, ","); strcat(list, key + 1); oatcore::blobSave("units", list, strlen(list)); }
   }
+}
+static void rosterForget(uint32_t id) {
+  char key[12]; rosterKey(id, key, sizeof(key));
+  oatcore::blobErase(key);
+  char list[MAX_UNITS * 10 + 1]; size_t ln = oatcore::blobLoad("units", list, sizeof(list) - 1); list[ln] = 0;
+  char keep[MAX_UNITS * 10 + 1]; keep[0] = 0;
+  for (char* hex = strtok(list, ","); hex; hex = strtok(nullptr, ",")) {
+    if (strcmp(hex, key + 1) == 0) continue;
+    if (keep[0]) strcat(keep, ",");
+    strcat(keep, hex);
+  }
+  if (keep[0]) oatcore::blobSave("units", keep, strlen(keep)); else oatcore::blobErase("units");
+}
+// The table holds MAX_UNITS nodes, heard this boot or remembered from flash. When it
+// is full, the node silent longest gives up its place and its saved roster, so a node
+// that was replaced (or whose id changed at field node 1.5.2) never locks a new one out.
+static bool evictLongestSilent() {
+  int pick = -1; unsigned long oldest = 0;
+  for (int i = 0; i < MAX_UNITS; i++) {
+    Unit& u = units[i]; if (!u.used || !u.gone) continue;
+    unsigned long age = millis() - u.lastSeenMs;
+    if (pick < 0 || age > oldest) { pick = i; oldest = age; }
+  }
+  if (pick < 0) return false;
+  Unit& u = units[pick];
+  for (int j = 0; j < MAX_SUBS; j++) if (u.subs[j].used) letGo(u.subs[j]);
+  rosterForget(u.id);
+  Serial.printf("[lora] node table full: unit %08lx, silent longest, gave up its place\n", (unsigned long)u.id);
+  u = Unit();
+  return true;
 }
 static void rosterRestoreAll() {
   char list[MAX_UNITS * 10 + 1]; size_t ln = oatcore::blobLoad("units", list, sizeof(list) - 1); list[ln] = 0;
@@ -286,7 +352,7 @@ static void fileRoster(Unit& u, const uint8_t* d, size_t n, const Header& h) {
     char sid[oatcore::ID_LEN];
     streamIdFor(u.id, kind, id, idLen, sid, sizeof(sid));
     if (s->slot >= 0 && strcmp(s->streamId, sid) == 0) return;        // unchanged
-    if (s->slot >= 0) oatcore::release(s->slot);                        // sub-id re-used for a different part
+    letGo(*s);                                                          // sub-id re-used for a different part
     strncpy(s->streamId, sid, sizeof(s->streamId) - 1); s->streamId[sizeof(s->streamId) - 1] = 0;
     s->kind = kind; s->silent = false; s->lastDataMs = 0;              // a new part: no history of silence
     s->slot = oatcore::slotFor(s->streamId, s->streamId);
@@ -307,6 +373,7 @@ static void markReporting(Unit& u, SubEntry& s) {
 static void markSilent(SubEntry& s) {
   if (s.slot < 0 || s.silent || !s.lastDataMs) return;   // never reported: nothing to say
   s.silent = true;
+  if (slotHeldByAnother(s, true)) { Serial.printf("[lora] %s lost through one node, still heard through another\n", s.streamId); return; }
   oatcore::fold(s.slot, "reporting", "", oat::KIND_STATE, 0.0);
   Serial.printf("[lora] %s stopped reporting\n", s.streamId);
 }
@@ -369,6 +436,7 @@ static void handleFrame(const uint8_t* d, size_t n) {
   Header h; const char* why = "";
   if (!parseHeader(d, n, h, why)) { g_rxBad++; strncpy(g_lastBad, why, sizeof(g_lastBad) - 1); return; }
   Unit* up = unitFor(h.unitId, true);
+  if (!up && evictLongestSilent()) up = unitFor(h.unitId, true);
   if (!up) { g_rxBad++; strncpy(g_lastBad, "unit table full", sizeof(g_lastBad) - 1); return; }
   Unit& u = *up;
   // The node's own stream needs no roster: its id IS the unit id, always.
@@ -402,7 +470,7 @@ static void sweepAbsent() {
     unsigned long limit = (unsigned long)u.intervalSec * 1000UL * MISSED_BEFORE_GONE;
     if (u.gone) {
       if (!u.released && millis() - u.goneMs > RELEASE_AFTER_MS) {
-        for (int j = 0; j < MAX_SUBS; j++) if (u.subs[j].used && u.subs[j].slot >= 0) { oatcore::release(u.subs[j].slot); u.subs[j].slot = -1; }
+        for (int j = 0; j < MAX_SUBS; j++) if (u.subs[j].used && u.subs[j].slot >= 0) letGo(u.subs[j]);
         u.released = true;
       }
       continue;

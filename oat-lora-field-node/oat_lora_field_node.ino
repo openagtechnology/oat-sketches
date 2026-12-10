@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Open Agriculture Technology Collective
 // SPDX-License-Identifier: Apache-2.0
 /* =============================================================================
-   OAT LoRa Field Node  —  v1.5.1
+   OAT LoRa Field Node  —  v1.5.2
    OpenAgricultureTechnology.com  ·  the Sketch Library (Collect layer)
    -----------------------------------------------------------------------------
    An ESP32 with a LoRa radio (Heltec WiFi LoRa 32 V2, V3 or V4) reads the sensors
@@ -47,6 +47,18 @@
    the gateway holds the hardware-to-place map, where it survives a reflash.
 
    CHANGELOG
+     1.5.2  The unit id is now the LAST four bytes of the board's MAC (2026-12-10).
+            It was the first four: the maker's three-byte prefix and one more byte,
+            which boards from one production batch share. Three Heltec V4s in one
+            box all came up as fd72da90 (a field report, from boards flashed for a
+            workshop), and a gateway takes same-id nodes for one node. The last
+            four bytes are the ones the maker counts up per board. THE ID CHANGES
+            ON EVERY NODE at this update: the node's own stream (signal, battery,
+            uptime) and its analog-pin streams (<unit>:a<pin>) start new series at
+            the endpoint; sensors with their own ids (DS18B20, SHT-30, Bluetooth,
+            pods, 433 stations) keep theirs. The new id is the last eight
+            characters of the MAC, the same ending a gateway on that board shows
+            in its Device ID. Nothing else changed.
      1.5.1  BLE builds: a device whose only reading is its own battery (battery %
             or voltage) is no longer taken for a sensor. On the bench a generic
             iBeacon, a shop tag, rode LoRa as a nameless stream at -91 dBm. The
@@ -139,11 +151,11 @@
 #include <oat_ble_scan.h>          // the BLE Listener's scan + Theengs decode (GPL-family through Theengs: BLE images only)
 #endif
 
-#define FW_SEMVER   "1.5.1"
+#define FW_SEMVER   "1.5.2"
 #if defined(OAT_LORA_BLE)
-  #define FW_VERSION  "OAT-LoRa-Field-Node-BLE/1.5.1"
+  #define FW_VERSION  "OAT-LoRa-Field-Node-BLE/1.5.2"
 #else
-  #define FW_VERSION  "OAT-LoRa-Field-Node/1.5.1"
+  #define FW_VERSION  "OAT-LoRa-Field-Node/1.5.2"
 #endif
 #define NVS_NS      "oatlfn"
 
@@ -284,12 +296,16 @@ static RadioPlan planFromConfig() {
 }
 
 // ---------------------------------------------------------------------------
-// Identity: the low 32 bits of the efuse MAC. Hardware-derived, never editable.
+// Identity: the last four bytes of the efuse MAC. Hardware-derived, never editable.
+// ESP.getEfuseMac() holds the MAC's first byte in its lowest byte, so the low 32
+// bits are the maker's prefix plus one byte, shared across a production batch
+// (the id before 1.5.2). The board-specific bytes are the top of the 48.
 // ---------------------------------------------------------------------------
 static uint32_t g_unitId = 0;
 static uint32_t unitIdFromMac() {
   uint64_t mac = ESP.getEfuseMac();
-  return (uint32_t)(mac & 0xFFFFFFFFULL);
+  uint8_t m[6]; for (int i = 0; i < 6; i++) m[i] = (uint8_t)(mac >> (8 * i));   // m[0..5] = the MAC as printed
+  return ((uint32_t)m[2] << 24) | ((uint32_t)m[3] << 16) | ((uint32_t)m[4] << 8) | (uint32_t)m[5];
 }
 
 // ---------------------------------------------------------------------------

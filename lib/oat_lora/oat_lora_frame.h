@@ -26,7 +26,7 @@
    HEADER (11 bytes, little-endian)
      0     magic     'O' (0x4F)  — rejects foreign LoRa on the same channel cheaply
      1     version   FRAME_VERSION
-     2..5  unit id   low 32 bits of the node's efuse MAC (its hardware id)
+     2..5  unit id   last four bytes of the node's MAC (its hardware id; node 1.5.2+)
      6     seq       rolls at 255; the gateway reports gaps as loss
      7     kind      FRAME_DATA | FRAME_ROSTER
      8     battery   0..100 %, BATT_NA when mains-powered / not measured

@@ -127,6 +127,31 @@ down.
 Pin maps follow the Meshtastic board variants for these boards. Verify on
 yours; every pin is a setting.
 
+## The node's id
+
+Each node has one id, eight characters, shown on its screen and on `status`. It
+is read from the chip and cannot be set. From 1.5.2 it is the **last four bytes
+of the board's MAC address**, the part the maker counts up for each board, and
+the same ending a gateway flashed on that board shows in its Device ID
+(`oat-90da72fbbadc` as a gateway, `72fbbadc` as a node).
+
+Before 1.5.2 the id was the first four bytes: the maker's three-byte prefix and
+one more. Boards from one production batch share those, so several boards could
+carry one id, and a gateway takes same-id nodes for a single node and mixes
+their sensors. Updating to 1.5.2 gives every node a new id. At your endpoint the
+node's own stream (signal, battery, uptime) and any analog-pin streams
+(`<node>:a<pin>`) begin new series under the new id. Sensors with ids of their
+own keep them: DS18B20 probes, SHT-30s, Bluetooth sensors, pods and 433 MHz
+stations. Update the gateway to 1.3.3 at the same time, or restart the gateway
+after the node comes back: gateway 1.3.2 can stop filing a Bluetooth sensor
+when the node carrying it returns under a new id.
+
+A gateway hears every OAT node on its radio settings, yours or a neighbour's.
+Two farms within radio range of each other should use different frequencies
+(`set freq`, the surest separation) or different `sync` values on their nodes
+and gateways, and a node near someone else's
+Bluetooth sensors can be told to carry only yours with `set blemacs`.
+
 ## Over the air
 
 Not oat-ods. A LoRa frame carries about 200 bytes and one oat-ods reading is
@@ -134,8 +159,8 @@ Not oat-ods. A LoRa frame carries about 200 bytes and one oat-ods reading is
 expands it. The whole contract is one header, shared by both sides:
 [`oat_lora_frame.h`](../lib/oat_lora/oat_lora_frame.h).
 
-- **Header, 11 bytes:** magic, version, the node's hardware id (low 32 bits of
-  its MAC), sequence number, frame kind, battery, cadence, entry count.
+- **Header, 11 bytes:** magic, version, the node's hardware id (the last four
+  bytes of its MAC; see "The node's id" below), sequence number, frame kind, battery, cadence, entry count.
 - **Data entry, 4 bytes:** sensor tag, measurand code, int16 value scaled per
   code. Ten sensors fit in one ~60-byte frame; more spill into a second.
 - **Roster frame** at boot and every fifth cycle: tag → full hardware id
@@ -160,6 +185,9 @@ Transmit power defaults to 17 dBm, or 10 dBm on a V4 whose amplifier adds about
 | Heltec WiFi LoRa 32 **V2 / V2.1** | ESP32 (classic) · SX1276 | beta — CP2102 USB, may need a driver |
 | **V4, BLE build** (1.5.1) | ESP32-S3 · SX1262 + Bluetooth | **tested** — carried a Govee H5108 (in a freezer), three H5100 and an H5075 to a V4 gateway on our bench, 2026-12-07. Its own install button. GPL-family through Theengs, see [Bluetooth sensors](#bluetooth-sensors) |
 | **V3, BLE build** (1.5.1) | ESP32-S3 · SX1262 + Bluetooth | beta — the same image for the V3 |
+
+The tested rows were earned on 1.5.1 and earlier. Version 1.5.2 (2026-12-10)
+changes only how the node's id is read, and has not yet run on our bench.
 
 ## Bluetooth sensors
 
