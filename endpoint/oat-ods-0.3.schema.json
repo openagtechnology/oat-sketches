@@ -154,7 +154,7 @@
         },
         "farm_id": {
           "type": "string",
-          "description": "The OPERATOR this node belongs to. One grower with ten nodes is one farm_id and ten gateway_ids \u2014 the grouping an endpoint needs to answer 'whose data is this?' without inferring it from node names."
+          "description": "The FARM this node is at: a place, the root of the place tree. One Farm with ten nodes is one farm_id and ten gateway_ids; a company with three Farms is three farm_ids. The company (the operator) is a record on the endpoint that holds its Farms and is never on the wire. Set up on the endpoint, entered on each device, compared without regard to case."
         },
         "device_id": {
           "type": "string",

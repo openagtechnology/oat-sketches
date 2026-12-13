@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 Open Agriculture Technology Collective
+# SPDX-License-Identifier: Apache-2.0
 # Build the OAT SDI-12 Reader for every supported chip and assemble the web-
 # installer payload (merged factory bins + manifest.json) into an assets
 # staging dir (out/site-assets by default; the OAT site build overrides
@@ -30,7 +32,7 @@ python3 make_manifest.py "${VERSION}" "${ASSETS}"
 echo "==> Publishing source downloads (.ino + full project .zip)"
 cp oat_sdi12_reader.ino "${ASSETS}/"
 python3 - "${ASSETS}" <<'PY'
-import zipfile, sys, os
+import zipfile, sys, os, glob
 dst = sys.argv[1]
 src = ["oat_sdi12_reader.ino", "platformio.ini", "merge_bin.py",
        "make_manifest.py", "build.sh", "README.md"]
@@ -41,6 +43,9 @@ with zipfile.ZipFile(os.path.join(dst, "oat-sdi12-reader-firmware.zip"), "w", zi
         if os.path.exists(f): z.write(f, arcname="oat-sdi12-reader/" + f)
     for f in libs:
         if os.path.exists(f): z.write(f, arcname="lib/" + f.split("lib/", 1)[1])
+    for f in ["../LICENSE", "../NOTICE"] + sorted(glob.glob("../LICENSES/*")):
+        if os.path.exists(f): z.write(f, arcname=os.path.relpath(f, ".."))
+    if os.path.exists("NOTICE"): z.write("NOTICE", arcname="oat-sdi12-reader/NOTICE")
 print("  project zip: sketch + shared oat_ods lib")
 PY
 

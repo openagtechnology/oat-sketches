@@ -10,10 +10,11 @@ dest_dir, mapping the PlatformIO mcu name to the ESP Web Tools chipFamily. This
 sketch builds one board today (classic ESP32); adding a chip = add an env in
 platformio.ini, and this picks it up with no edits here.
 
-`new_install_prompt_erase` is TRUE on purpose: a flash is a clean-slate event. A
-node may be repurposed (different farm, different job), so it must NOT carry the
-previous owner's wifi/endpoint/name across a reflash. Full-erase every flash;
-setup is quick and the device is guaranteed clean for whoever gets it next.
+An update keeps the board's settings (Mark, 2026-12-13, D#1039; this replaced D#248's
+"a fresh flash wipes NVS on purpose"). Each image is installed as two parts around the
+settings partition (keep_settings_parts). `new_install_prompt_erase` stays TRUE: the
+installer offers Erase, unticked, for handing a board on or rescuing a broken flash, and
+the site asks the grower to confirm before it wipes anything.
 """
 import sys
 import os
@@ -30,6 +31,36 @@ FAMILY = {
     "esp32c6": "ESP32-C6",
 }
 
+
+
+def keep_settings_parts(merged):
+    """The installer parts for one merged image: everything before the settings (NVS)
+    partition, then everything after it, so a flash leaves the board's settings alone and
+    an update keeps its Wi-Fi, endpoint and the rest (Mark, 2026-12-13, D#1039). Ticking
+    Erase in the installer still wipes the whole board. The merged image stays beside the
+    parts for esptool users, who flash it at 0x0 (and so start clean)."""
+    import struct
+    with open(merged, "rb") as fh:
+        b = fh.read()
+    nvs = None
+    for i in range(0x8000, 0x8000 + 0xC00, 32):           # the partition table
+        e = b[i:i + 32]
+        if e[:2] != b"\xaa\x50":
+            break
+        if e[12:28].rstrip(b"\0") == b"nvs":
+            nvs = struct.unpack("<II", e[4:12])
+    name = os.path.basename(merged)
+    if not nvs or len(b) <= nvs[0] + nvs[1]:
+        print("  ! %s: no settings partition found: one part, so a flash wipes settings" % name)
+        return [{"path": name, "offset": 0}]
+    off, size = nvs
+    stem, where = name[:-len(".bin")], os.path.dirname(merged)
+    with open(os.path.join(where, stem + ".boot.bin"), "wb") as fh:
+        fh.write(b[:off])
+    with open(os.path.join(where, stem + ".app.bin"), "wb") as fh:
+        fh.write(b[off + size:])
+    return [{"path": stem + ".boot.bin", "offset": 0},
+            {"path": stem + ".app.bin", "offset": off + size}]
 
 def _write(path, obj):
     with open(path, "w") as fh:
@@ -50,13 +81,15 @@ def main():
     ENV_FAMILY = {"heltec-v2": "ESP32", "heltec-v3": "ESP32-S3", "heltec-v4": "ESP32-S3",
                   "heltec-v3-ble": "ESP32-S3", "heltec-v4-ble": "ESP32-S3"}
     for path in sorted(glob.glob(os.path.join(dest, "firmware-*.bin"))):
+        if path.endswith((".boot.bin", ".app.bin")):
+            continue                                   # the parts keep_settings_parts wrote
         mcu = os.path.basename(path)[len("firmware-"):-len(".bin")]
         fam = ENV_FAMILY.get(mcu) or FAMILY.get(mcu)
         if not fam:
             print("  ! no chipFamily mapping for mcu '%s' — skipped" % mcu)
             continue
         build = {"chipFamily": fam, "improv": False,
-                 "parts": [{"path": os.path.basename(path), "offset": 0}]}
+                 "parts": keep_settings_parts(path)}
         builds.append(build)
         per_board.append((mcu, build))
     # Combined manifest (auto-detect: flashes whichever supported chip is connected).

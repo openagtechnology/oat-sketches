@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 Open Agriculture Technology Collective
+// SPDX-License-Identifier: Apache-2.0
 /* =============================================================================
    OAT CWSI Node  —  Reference Node v1.0.0
    OpenAgricultureTechnology.com  ·  the Sketch Library (Collect layer)

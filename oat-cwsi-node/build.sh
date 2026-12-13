@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 Open Agriculture Technology Collective
+# SPDX-License-Identifier: Apache-2.0
 # Build the OAT CWSI Node for every supported chip and assemble the web-installer
 # payload (merged factory bins + manifest.json) into the OAT site assets.
 # Prereq: PlatformIO core. Run from this directory: ./build.sh
@@ -18,7 +20,7 @@ python3 make_manifest.py "${VERSION}" "${ASSETS}"
 echo "==> Publishing source downloads"
 cp oat_cwsi_node.ino "${ASSETS}/"
 python3 - "${ASSETS}" <<'PY'
-import zipfile, sys, os
+import zipfile, sys, os, glob
 dst = sys.argv[1]
 src = ["oat_cwsi_node.ino", "platformio.ini", "merge_bin.py", "make_manifest.py", "build.sh", "README.md"]
 # Ship the shared oat_ods lib too, or the downloaded project can't resolve ../lib.
@@ -28,6 +30,9 @@ with zipfile.ZipFile(os.path.join(dst, "oat-cwsi-node-firmware.zip"), "w", zipfi
         if os.path.exists(f): z.write(f, arcname="oat-cwsi-node/" + f)
     for f in libs:
         if os.path.exists(f): z.write(f, arcname="lib/" + f.split("lib/", 1)[1])
+    for f in ["../LICENSE", "../NOTICE"] + sorted(glob.glob("../LICENSES/*")):
+        if os.path.exists(f): z.write(f, arcname=os.path.relpath(f, ".."))
+    if os.path.exists("NOTICE"): z.write("NOTICE", arcname="oat-cwsi-node/NOTICE")
 print("  project zip: sketch + shared oat_ods lib")
 PY
 echo "==> Done. Deploy: rsync -rlt --chmod=D2775,F664 ${ASSETS}/ oat:/var/www/oat/public/assets/firmware/oat-cwsi-node/"

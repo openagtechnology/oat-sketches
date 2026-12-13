@@ -1,0 +1,20 @@
+version = 1
+SPDX-PackageName = "oat-sketches"
+SPDX-PackageSupplier = "Open Agriculture Technology Collective (openagriculturetechnology.com)"
+SPDX-PackageDownloadLocation = "https://github.com/openagtechnology/oat-sketches"
+
+# Code (sketches, shared libraries, build and publish scripts): Apache-2.0, headers in each file.
+# Prose (READMEs, docs): CC BY 4.0. Data and manifests: Apache-2.0.
+# Two sketches link GPL-3.0 libraries (see NOTICE): their BUILT IMAGES are GPL-3.0-or-later.
+
+[[annotations]]
+path = ["**/*.md", "docs/**"]
+precedence = "aggregate"
+SPDX-FileCopyrightText = "2026 Open Agriculture Technology Collective"
+SPDX-License-Identifier = "CC-BY-4.0"
+
+[[annotations]]
+path = ["**/*.json", "**/*.ini", "**/*.yaml", "**/*.yml", "**/*.csv", ".gitignore", "NOTICE", "**/NOTICE"]
+precedence = "aggregate"
+SPDX-FileCopyrightText = "2026 Open Agriculture Technology Collective"
+SPDX-License-Identifier = "Apache-2.0"

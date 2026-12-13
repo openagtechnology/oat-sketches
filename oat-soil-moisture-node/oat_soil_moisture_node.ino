@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 Open Agriculture Technology Collective
+// SPDX-License-Identifier: Apache-2.0
 /* =============================================================================
    OAT Soil-Moisture Node  —  v1.1.1
    OpenAgricultureTechnology.com  ·  the Sketch Library (Collect layer)

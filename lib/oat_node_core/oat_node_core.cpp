@@ -15,6 +15,7 @@
 #include <DNSServer.h>
 #include <ESPmDNS.h>
 #include <Preferences.h>
+#include <nvs.h>
 #include <HTTPClient.h>
 #include <WiFiClientSecure.h>
 #include <ArduinoJson.h>
@@ -22,6 +23,8 @@
 #include <esp_system.h>
 #include <esp_heap_caps.h>
 #include <esp_mac.h>
+#include <esp_wifi.h>
+#include <esp_netif.h>
 #include <time.h>
 #include <oat_ods.h>
 #include <oat_measurands.h>
@@ -31,6 +34,14 @@ namespace oatcore {
 
 static const Driver* g_drv = nullptr;
 static bool standalone() { return g_drv && g_drv->standalone; }
+// A connected node that also keeps its OWN password-protected network up for good,
+// for devices that live on it (1.5.0: Cycle Timer 3 and its smart plugs).
+static bool keepNet()    { return g_drv && !g_drv->standalone && g_drv->ownNetwork; }
+static bool ownNet()     { return standalone() || keepNet(); }   // our network has a password and devices on it
+// The time zone a driver asked for (POSIX TZ). configTime() resets TZ, so it is put
+// back after every call.
+static String g_tz;
+static void applyTz() { if (g_tz.length()) { setenv("TZ", g_tz.c_str(), 1); tzset(); } }
 
 // ---------------------------------------------------------------------------
 // The slot table: one entry per sensor the driver has found, holding the window
@@ -397,7 +408,7 @@ static bool applyField(const String& k, const String& v, String& msg) {
   else if (k == "ntp")       cfg.ntp_server = v.length() ? v : String("pool.ntp.org");
   else if (k == "lineout")   cfg.lineout = (v == "1" || v == "true" || v == "on" || v == "yes");
   else if (k == "admin_pw") {
-    if (v.length() && standalone() && (v.length() < AP_PW_MIN || v.length() > AP_PW_MAX)) {
+    if (v.length() && ownNet() && (v.length() < AP_PW_MIN || v.length() > AP_PW_MAX)) {
       msg = "The Wi-Fi password must be 8 to 63 characters (WPA2's rule). Kept the old one.";
       return false;
     }
@@ -1012,7 +1023,12 @@ String fieldsForm() {
   h += "<h2>Advanced</h2>";
   h += "<label>NTP server</label><input name='ntp' value='" + attr(cfg.ntp_server) + "'>";
   h += "<label>Admin password</label><input name='admin_pw' type='password' placeholder='(unchanged)'>";
-  h += "<div class='muted'>Default is <code>oatsetup</code>. Change it once the node is online.</div>";
+  if (keepNet())
+    h += "<div class='muted'>Default is <code>oatsetup</code>. It is also the password of this device's own network <b>" + apSsid() +
+         "</b> (8 to 63 characters), so changing it drops every phone off that network; devices paired to it are told first. "
+         "Forgot it? Hold BOOT for 5 seconds.</div>";
+  else
+    h += "<div class='muted'>Default is <code>oatsetup</code>. Change it once the node is online.</div>";
 
   // The label should describe what the button will do. On a node already on the
   // network, this saves settings and nothing else; promising to connect implies a
@@ -1032,6 +1048,12 @@ bool requireAuth() {
   // a captive-portal sheet (which handles Basic Auth badly or not at all) only
   // locks the owner out of their own eyes.
   if (standalone()) return true;
+  // Keep-network node: a phone on OUR network already gave its password; one on the
+  // farm's network has not, and is asked.
+  if (keepNet()) {
+    IPAddress r = server.client().remoteIP();
+    if (r[0] == AP_IP[0] && r[1] == AP_IP[1] && r[2] == AP_IP[2]) return true;
+  }
   if (!server.authenticate(ADMIN_USER, cfg.admin_pw.c_str())) {
     server.requestAuthentication();
     return false;
@@ -1093,6 +1115,7 @@ void handleSave() {
   String beforeDriver;
   for (int i = 0; i < g_drv->nFields; i++) beforeDriver += g_drv->fields[i].get() + "\x1f";
   const String oldSsid = cfg.ssid;
+  const String oldPw = cfg.admin_pw;
   String rejected;
   for (auto k : keys)
     if (server.hasArg(k) && !applyField(k, server.arg(k), m)) {
@@ -1101,6 +1124,7 @@ void handleSave() {
     }
   cfg.mq_tls = server.hasArg("mq_tls");
   configTime(0, 0, cfg.ntp_server.c_str());
+  applyTz();
   // A driver field changed (a pin moved, a resolution changed, a probe was
   // calibrated): let the driver re-open its bus. No reboot needed to fix a wiring typo.
   for (int i = 0; i < g_drv->nFields; i++) {
@@ -1119,6 +1143,7 @@ void handleSave() {
   String afterDriver;
   for (int i = 0; i < g_drv->nFields; i++) afterDriver += g_drv->fields[i].get() + "\x1f";
   if (afterDriver != beforeDriver && g_drv->rescan) g_drv->rescan();
+  if (keepNet() && cfg.admin_pw != oldPw) restartApSoon();
 
   // Join ONLY if the radio's settings actually changed, or we are not on the
   // network yet.
@@ -1460,7 +1485,8 @@ void handleConsoleLine(String line) {
   }
   else if (cmd == "ap")       {
     if (rest == "on")  { startAP(); apSticky = true;  Serial.println("[OAT] AP up: " + apSsid()); }
-    if (rest == "off") { stopAP();  apSticky = false; Serial.println("[OAT] AP down"); }
+    if (rest == "off" && keepNet()) Serial.println("[OAT] this device's own network stays up: devices live on it");
+    else if (rest == "off") { stopAP();  apSticky = false; Serial.println("[OAT] AP down"); }
   }
   else if (cmd == "set")      {
     int s2 = rest.indexOf(' ');
@@ -1535,8 +1561,11 @@ void startAP() {
   if (apActive) return;
   WiFi.mode(standalone() ? WIFI_AP : WIFI_AP_STA);
   WiFi.softAPConfig(AP_IP, AP_IP, IPAddress(255, 255, 255, 0));
-  if (standalone()) WiFi.softAP(apSsid().c_str(), apPassword().c_str());
-  else              WiFi.softAP(apSsid().c_str());
+  // A network that devices live on admits 8 (the ESP32 allows 10; the default is 4,
+  // and a timer's four plugs plus a phone is already five).
+  if (keepNet())         WiFi.softAP(apSsid().c_str(), apPassword().c_str(), 1, 0, 8);
+  else if (standalone()) WiFi.softAP(apSsid().c_str(), apPassword().c_str());
+  else                   WiFi.softAP(apSsid().c_str());
   dnsServer.start(DNS_PORT, "*", AP_IP);
   apActive = true;
 }
@@ -1544,7 +1573,12 @@ void startAP() {
 // Standalone: the password IS the network's key, so changing it means raising the
 // network again. Deferred so the page confirming the change reaches the phone
 // before the phone is dropped.
-static void restartApSoon() { if (standalone()) apRestartAtMs = millis() + 1500; }
+static void restartApSoon() {
+  if (!ownNet()) return;
+  // Devices on our network (a smart plug) learn the new key while they can still hear us.
+  if (g_drv->networkRekey) g_drv->networkRekey(apSsid(), apPassword());
+  apRestartAtMs = millis() + 1500;
+}
 static void restartApNow() {
   apRestartAtMs = 0;
   dnsServer.stop();
@@ -1629,7 +1663,7 @@ void begin(const Driver& driver) {
 
   g_drv->begin();
   startNetworking();
-  if (!standalone()) configTime(0, 0, cfg.ntp_server.c_str());
+  if (!standalone()) { configTime(0, 0, cfg.ntp_server.c_str()); applyTz(); }
 
   // The driver's pages first: the server answers with the first handler that
   // matches, so a standalone sketch's "/" wins and the core's setup lives at /setup.
@@ -1681,6 +1715,24 @@ static void commitBootCount() {
   prefs.end();
 }
 
+// A node whose own network carries a password: a deferred re-key, and the BOOT hold.
+// Forgotten password: hold BOOT for 5 s while running (holding it at power-on would
+// enter the ROM downloader instead, which is why this is a while-running hold). Only
+// the password is reset; everything else keeps its settings.
+static void ownNetworkChores() {
+  if (apRestartAtMs && (long)(millis() - apRestartAtMs) >= 0) restartApNow();
+  static unsigned long bootDownSince = 0;
+  if (digitalRead(BOOT_BTN_PIN) == LOW) {
+    if (!bootDownSince) bootDownSince = millis();
+    else if (bootDownSince != 1 && millis() - bootDownSince >= BOOT_HOLD_MS) {
+      bootDownSince = 1;                       // once per press
+      cfg.admin_pw = DEFAULT_ADMIN_PW; cfgSave();
+      Serial.println("[OAT] BOOT held: Wi-Fi password is oatsetup again");
+      restartApSoon();
+    }
+  } else bootDownSince = 0;
+}
+
 void loop() {
   g_loopCount++;
   commitBootCount();
@@ -1695,20 +1747,7 @@ void loop() {
   pollConsole();
 
   if (standalone()) {
-    if (apRestartAtMs && (long)(millis() - apRestartAtMs) >= 0) restartApNow();
-    // Forgotten password: hold BOOT for 5 s while running (holding it at power-on
-    // would enter the ROM downloader instead, which is why this is a while-running
-    // hold). Only the password is reset; the show keeps its settings.
-    static unsigned long bootDownSince = 0;
-    if (digitalRead(BOOT_BTN_PIN) == LOW) {
-      if (!bootDownSince) bootDownSince = millis();
-      else if (bootDownSince != 1 && millis() - bootDownSince >= BOOT_HOLD_MS) {
-        bootDownSince = 1;                       // once per press
-        cfg.admin_pw = DEFAULT_ADMIN_PW; cfgSave();
-        Serial.println("[OAT] BOOT held: Wi-Fi password is oatsetup again");
-        restartApSoon();
-      }
-    } else bootDownSince = 0;
+    ownNetworkChores();
     driverCollect();
     if (g_drv->startSample && (firstSample || millis() - lastSampleMs >= cfg.sample_s * 1000UL)) {
       firstSample = false;
@@ -1718,6 +1757,7 @@ void loop() {
     return;
   }
 
+  if (keepNet()) ownNetworkChores();
   if (cfg.method == "mqtt" && mqtt.connected()) mqtt.loop();
 
   bool up = WiFi.isConnected();
@@ -1850,9 +1890,19 @@ const char* slotId(int slot) {
 size_t blobLoad(const char* key, void* buf, size_t max) {
   if (!g_drv || !key || !buf) return 0;
   prefs.begin(g_drv->nvs, true);
-  size_t n = prefs.isKey(key) ? prefs.getBytes(key, buf, max) : 0;
+  size_t have = prefs.isKey(key) ? prefs.getBytesLength(key) : 0;
+  size_t n = have && have <= max ? prefs.getBytes(key, buf, max) : 0;
   prefs.end();
+  // Preferences returns nothing when the saved item is bigger than the buffer: say so, or the
+  // setting looks lost (Cycle Timer 3.0.4, four Bluetooth addresses in a 64-byte buffer).
+  if (have > max) Serial.printf("[OAT] saved '%s' is %u bytes, more than the %u the sketch reads: not loaded\n", key, (unsigned)have, (unsigned)max);
   return n;
+}
+String settingsMemory() {
+  nvs_stats_t st;
+  if (nvs_get_stats(NULL, &st) != ESP_OK) return "settings memory: unknown";
+  return "settings memory: " + String(st.used_entries) + " of " + String(st.total_entries) + " entries used, " +
+         String(st.free_entries) + " free, " + String(st.namespace_count) + " namespaces";
 }
 bool blobSave(const char* key, const void* data, size_t n) {
   if (!g_drv || !key) return false;
@@ -1891,6 +1941,88 @@ NodeStatus status() {
   st.lastPushOk = lastPushOk; st.pushOk = pushOk; st.pushFail = pushFail;
   st.lastPushMs = lastPushMs; st.lastPushMsg = lastPushMsg;
   return st;
+}
+
+// ----------------------------------------------------------------------------
+// The node's own network, for a standalone sketch that drives another device (1.4.0)
+// ----------------------------------------------------------------------------
+void setTimeZone(const String& posix) { g_tz = posix; if (g_tz.length()) applyTz(); else { setenv("TZ", "UTC0", 1); tzset(); } }
+bool clockValid() { return time(nullptr) > 1700000000; }
+void setClock(uint32_t epoch) {
+  if (epoch < 1700000000UL) return;
+  struct timeval tv = { (time_t)epoch, 0 };
+  settimeofday(&tv, nullptr);
+}
+
+String networkName() { return apSsid(); }
+String networkKey()  { return apPassword(); }
+
+int neighbours(Neighbour* out, int max) {
+  wifi_sta_list_t wl;
+  if (!apActive || esp_wifi_ap_get_sta_list(&wl) != ESP_OK) return 0;
+  int n = wl.num < max ? wl.num : max;
+  if (n > 10) n = 10;
+  esp_netif_pair_mac_ip_t pairs[10];
+  for (int i = 0; i < n; i++) { memcpy(pairs[i].mac, wl.sta[i].mac, 6); pairs[i].ip.addr = 0; }
+  esp_netif_t* apif = esp_netif_get_handle_from_ifkey("WIFI_AP_DEF");
+  if (apif && n) esp_netif_dhcps_get_clients_by_mac(apif, n, pairs);
+  for (int i = 0; i < n; i++) {
+    memcpy(out[i].mac, wl.sta[i].mac, 6);
+    out[i].ip = pairs[i].ip.addr;
+    out[i].rssi = wl.sta[i].rssi;
+  }
+  return n;
+}
+
+int scanNetworks(SeenNet* out, int max) {
+  wifi_mode_t was = WiFi.getMode();
+  if (!(was & WIFI_MODE_STA)) WiFi.mode(WIFI_AP_STA);       // a scan needs the station side
+  feedLoopWDT();
+  int n = WiFi.scanNetworks(false, false);
+  feedLoopWDT();
+  int k = 0;
+  for (int i = 0; i < n && k < max; i++) {
+    strlcpy(out[k].ssid, WiFi.SSID(i).c_str(), sizeof(out[k].ssid));
+    out[k].rssi = WiFi.RSSI(i);
+    out[k].channel = WiFi.channel(i);
+    out[k].open = WiFi.encryptionType(i) == WIFI_AUTH_OPEN;
+    memcpy(out[k].bssid, WiFi.BSSID(i), 6);
+    k++;
+  }
+  WiFi.scanDelete();
+  if (!(was & WIFI_MODE_STA)) WiFi.mode(was);
+  return k;
+}
+
+bool visitNetwork(const String& ssid, const String& key, bool (*job)(uint32_t gateway, void* ctx),
+                  void* ctx, String& why, uint8_t channel, const uint8_t* bssid) {
+  if (!ownNet()) { why = "only a node with its own network visits another network"; return false; }
+  Serial.printf("[OAT] visiting %s (our network is down for the visit)\n", ssid.c_str());
+  dnsServer.stop();
+  WiFi.softAPdisconnect(true);
+  apActive = false;
+  WiFi.mode(WIFI_STA);
+  if (channel && bssid) WiFi.begin(ssid.c_str(), key.length() ? key.c_str() : nullptr, channel, bssid);
+  else if (key.length()) WiFi.begin(ssid.c_str(), key.c_str()); else WiFi.begin(ssid.c_str());
+  unsigned long t0 = millis();
+  while (WiFi.status() != WL_CONNECTED && millis() - t0 < 20000UL) { delay(100); feedLoopWDT(); }
+  bool ok = false;
+  if (WiFi.status() != WL_CONNECTED) {
+    wl_status_t st = WiFi.status();
+    why = "could not join " + ssid + (st == WL_NO_SSID_AVAIL ? " (not heard: bring it closer)" :
+                                      st == WL_CONNECT_FAILED ? " (it refused the connection)" : " (no answer in 20 s: bring it closer)");
+  }
+  else {
+    Serial.printf("[OAT] joined %s in %lu ms, gateway %s\n", ssid.c_str(), millis() - t0, WiFi.gatewayIP().toString().c_str());
+    ok = job((uint32_t)WiFi.gatewayIP(), ctx);
+    if (!ok && !why.length()) why = "the device on " + ssid + " did not take the settings";
+  }
+  WiFi.disconnect(true);
+  delay(100);
+  startAP();
+  if (keepNet() && cfg.ssid.length()) staBegin();      // and back onto the farm's network
+  Serial.printf("[OAT] back on %s\n", apSsid().c_str());
+  return ok;
 }
 
 }  // namespace oatcore

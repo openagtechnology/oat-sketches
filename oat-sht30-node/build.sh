@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 Open Agriculture Technology Collective
+# SPDX-License-Identifier: Apache-2.0
 # Build the OAT SHT-30 Node and assemble the web-installer payload (merged
 # factory bin + manifests) into the OAT site assets, ready to rsync to the site.
 #
@@ -31,7 +33,7 @@ python3 make_manifest.py "${VERSION}" "${ASSETS}"
 echo "==> Publishing source downloads (.ino + full project .zip)"
 cp oat_sht30_node.ino "${ASSETS}/"
 python3 - "${ASSETS}" <<'PY'
-import zipfile, sys, os
+import zipfile, sys, os, glob
 dst = sys.argv[1]
 src = ["oat_sht30_node.ino", "platformio.ini", "merge_bin.py",
        "make_manifest.py", "build.sh", "docker-build.sh", "README.md"]
@@ -44,6 +46,9 @@ with zipfile.ZipFile(os.path.join(dst, "oat-sht30-node-firmware.zip"), "w", zipf
         if os.path.exists(f): z.write(f, arcname="oat-sht30-node/" + f)
     for f in libs:
         if os.path.exists(f): z.write(f, arcname="lib/" + f.split("lib/", 1)[1])
+    for f in ["../LICENSE", "../NOTICE"] + sorted(glob.glob("../LICENSES/*")):
+        if os.path.exists(f): z.write(f, arcname=os.path.relpath(f, ".."))
+    if os.path.exists("NOTICE"): z.write("NOTICE", arcname="oat-sht30-node/NOTICE")
 print("  project zip: sketch + shared libs")
 PY
 

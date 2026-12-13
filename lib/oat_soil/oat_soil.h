@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 Open Agriculture Technology Collective
+// SPDX-License-Identifier: Apache-2.0
 /* =============================================================================
    oat_soil.h  —  capacitive soil-moisture probes, shared by every OAT sketch
    that reads one. Header-only, no core dependency, so the standalone LoRa Field

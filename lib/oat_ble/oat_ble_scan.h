@@ -64,12 +64,18 @@ struct Value {
 };
 typedef void (*OnValue)(const Value& v);
 
-struct Stats { uint32_t seen, decoded, matched, dropped; };
+struct Stats { uint32_t seen, decoded, matched, dropped, skipped; };   // skipped = not on the allow-list (never decoded)
 
 struct Options {
   uint32_t scanMs     = 5000;   // each scan window; onScanEnd restarts it, so coverage is continuous
   uint32_t queueLen   = 64;     // raw adverts buffered between worker wakeups
   uint32_t stackBytes = 8192;   // Theengs + ArduinoJson are stack-hungry
+  // Radio duty (1.1.0). 0 = NimBLE's default (listening all the time). A sketch that
+  // shares the radio with its own Wi-Fi network (a timer driving plugs) listens in
+  // slices: windowMs of every intervalMs. Sensors that broadcast every second or two
+  // are still heard several times a minute.
+  uint16_t intervalMs = 0;
+  uint16_t windowMs   = 0;
 };
 
 namespace detail {
@@ -84,7 +90,7 @@ namespace detail {
   inline QueueHandle_t& queue()   { static QueueHandle_t q = nullptr; return q; }
   inline TaskHandle_t&  task()    { static TaskHandle_t t = nullptr;  return t; }
   inline OnValue&       sink()    { static OnValue cb = nullptr;      return cb; }
-  inline Stats&         stats()   { static Stats s = {0, 0, 0, 0};    return s; }
+  inline Stats&         stats()   { static Stats s = {0, 0, 0, 0, 0}; return s; }
   inline bool&          running() { static bool on = false;           return on; }
   inline Options&       opts()    { static Options o;                 return o; }
   // The allow-list is written from loop() (a console or web setting) and read by the
@@ -200,6 +206,10 @@ namespace detail {
       // NimBLE host task: copy, queue, return. Heavy work here drops adverts.
       RawAdv raw; memset(&raw, 0, sizeof(raw));
       strncpy(raw.mac, dev->getAddress().toString().c_str(), sizeof(raw.mac) - 1);
+      // With an allow-list set, a stranger is dropped HERE, before it is queued or
+      // decoded: in a busy room the decode is most of the work, and the list is the
+      // whole answer (the worker checks again; the result is unchanged).
+      if (allowListSet() && !allowed(raw.mac)) { stats().skipped++; return; }
       if (dev->haveName()) strncpy(raw.name, dev->getName().c_str(), sizeof(raw.name) - 1);
       std::string md = dev->getManufacturerData();
       if (md.size()) { raw.mfgLen = md.size() > RAW_MAX ? RAW_MAX : md.size(); memcpy(raw.mfg, md.data(), raw.mfgLen); }
@@ -238,6 +248,7 @@ inline bool begin(OnValue onValue, const Options& o = Options()) {
   scan->setScanCallbacks(&detail::callbacks());
   scan->setActiveScan(false);                          // PASSIVE: the sensors broadcast
   scan->setMaxResults(0);
+  if (o.intervalMs && o.windowMs && o.windowMs <= o.intervalMs) { scan->setInterval(o.intervalMs); scan->setWindow(o.windowMs); }
   scan->start(o.scanMs, false, true);
   detail::running() = true;
   return true;

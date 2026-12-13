@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 Open Agriculture Technology Collective
+// SPDX-License-Identifier: Apache-2.0
 /* =============================================================================
    OAT DS18B20 Node  —  v2.0.7
    OpenAgricultureTechnology.com  ·  the Sketch Library (Collect layer)

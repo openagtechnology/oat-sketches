@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 Open Agriculture Technology Collective
+# SPDX-License-Identifier: Apache-2.0
 """Assemble the ESP Web Tools manifest.json from whatever merged bins exist.
 
 Usage:  python3 make_manifest.py <version> <dest_dir>
@@ -27,11 +29,43 @@ FAMILY = {
 }
 
 
+
+def keep_settings_parts(merged):
+    """The installer parts for one merged image: everything before the settings (NVS)
+    partition, then everything after it, so a flash leaves the board's settings alone and
+    an update keeps its Wi-Fi, endpoint and the rest (Mark, 2026-12-13, D#1039). Ticking
+    Erase in the installer still wipes the whole board. The merged image stays beside the
+    parts for esptool users, who flash it at 0x0 (and so start clean)."""
+    import struct
+    with open(merged, "rb") as fh:
+        b = fh.read()
+    nvs = None
+    for i in range(0x8000, 0x8000 + 0xC00, 32):           # the partition table
+        e = b[i:i + 32]
+        if e[:2] != b"\xaa\x50":
+            break
+        if e[12:28].rstrip(b"\0") == b"nvs":
+            nvs = struct.unpack("<II", e[4:12])
+    name = os.path.basename(merged)
+    if not nvs or len(b) <= nvs[0] + nvs[1]:
+        print("  ! %s: no settings partition found: one part, so a flash wipes settings" % name)
+        return [{"path": name, "offset": 0}]
+    off, size = nvs
+    stem, where = name[:-len(".bin")], os.path.dirname(merged)
+    with open(os.path.join(where, stem + ".boot.bin"), "wb") as fh:
+        fh.write(b[:off])
+    with open(os.path.join(where, stem + ".app.bin"), "wb") as fh:
+        fh.write(b[off + size:])
+    return [{"path": stem + ".boot.bin", "offset": 0},
+            {"path": stem + ".app.bin", "offset": off + size}]
+
 def main():
     version = sys.argv[1] if len(sys.argv) > 1 else "0.0.0"
     dest = sys.argv[2] if len(sys.argv) > 2 else "."
     builds = []
     for path in sorted(glob.glob(os.path.join(dest, "firmware-*.bin"))):
+        if path.endswith((".boot.bin", ".app.bin")):
+            continue                                   # the parts keep_settings_parts wrote
         mcu = os.path.basename(path)[len("firmware-"):-len(".bin")]
         fam = FAMILY.get(mcu)
         if not fam:
@@ -40,7 +74,7 @@ def main():
         builds.append({
             "chipFamily": fam,
             "improv": False,
-            "parts": [{"path": os.path.basename(path), "offset": 0}],
+            "parts": keep_settings_parts(path),
         })
     manifest = {
         "name": "OAT Analog Reader",

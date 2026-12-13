@@ -132,6 +132,19 @@ struct Driver {
   void (*routes)();                    // register the sketch's pages on web(). A standalone
                                        // sketch MUST serve "/": the captive portal lands
                                        // there. The core's setup page moves to /setup.
+
+  // --- Standalone sketches that drive another device on their network (1.4.0). Appended,
+  // --- so every earlier driver leaves it null.
+  // Called just before the node's own network is raised again with a new password (the
+  // admin password changed, or BOOT was held), while devices that joined it are still
+  // connected: the sketch's one chance to hand them the new key. May be null.
+  void (*networkRekey)(const String& ssid, const String& key);
+  // --- A connected node that keeps its own network too (1.5.0). Appended. ---
+  // A node that joins the farm's Wi-Fi and pushes like any sensor node, AND keeps its
+  // own password-protected network up for good, because devices live on it (Cycle
+  // Timer 3's smart plugs). standalone must be false. The admin password is that
+  // network's key; a phone on it is not asked again, one on the farm's network is.
+  bool ownNetwork;
 };
 
 // ---------------------------------------------------------------------------
@@ -195,6 +208,7 @@ const char* slotId(int slot);          // for a driver's own status rendering
 // inherits them. Keys are NVS keys: 15 characters at most.
 // ---------------------------------------------------------------------------
 size_t blobLoad(const char* key, void* buf, size_t max);      // bytes read; 0 = absent
+String settingsMemory();                 // how full the settings flash (NVS) is, in words: a refused save shows here
 bool   blobSave(const char* key, const void* data, size_t n); // unchanged data is not rewritten (NVS compares)
 void   blobErase(const char* key);
 
@@ -230,5 +244,39 @@ NodeStatus status();
 // has one answer rather than one per sketch.
 void countRead(bool ok, bool crcFail);
 void countBusReset();
+
+// ---------------------------------------------------------------------------
+// The node's own network, for a STANDALONE sketch that drives another device on it
+// (1.4.0: Cycle Timer 2 switching a smart plug). The core still owns the radio; these
+// are the doors a driver uses instead of touching WiFi.
+// ---------------------------------------------------------------------------
+// Local time (1.5.0). The core owns time (NTP on a connected node); a driver may name
+// the zone, as a POSIX TZ string ("CST6CDT,M3.2.0,M11.1.0"), and may set the clock from
+// a trusted source when NTP has nothing (a phone's clock, sent by the page).
+void setTimeZone(const String& posix);   // "" = UTC
+bool clockValid();                       // the clock has been set since power-up
+void setClock(uint32_t epochUtc);
+String networkName();                  // the network this node raises, e.g. OAT-Timer-A1B2C3
+String networkKey();                   // its WPA2 password (the admin password)
+
+// A device joined to the node's network: who it is (MAC) and where it is now (its
+// DHCP address). Know a device by its MAC: addresses can change across an outage.
+struct Neighbour { uint8_t mac[6]; uint32_t ip; int8_t rssi; };
+int  neighbours(Neighbour* out, int max);
+
+// Networks in the air. Blocking, a few seconds; devices on the node's own network may
+// miss a beacon or two while the radio looks around.
+struct SeenNet { char ssid[33]; int8_t rssi; uint8_t channel; bool open; uint8_t bssid[6]; };
+int  scanNetworks(SeenNet* out, int max);
+
+// Leave the node's own network for a moment, join another (a new smart plug's setup
+// hotspot), run job(gateway, ctx) there, then raise the node's network again. The
+// node's network is DOWN for the visit (seconds): most setup hotspots use 192.168.4.x,
+// the same addresses as ours, and two of them at once would make 192.168.4.1 ambiguous.
+// Standalone or ownNetwork (a keep-network node also leaves the farm's network for the
+// visit and rejoins it after). Returns the job's result; why says what went wrong.
+bool visitNetwork(const String& ssid, const String& key, bool (*job)(uint32_t gateway, void* ctx),
+                  void* ctx, String& why, uint8_t channel = 0, const uint8_t* bssid = nullptr);
+                  // channel + bssid from scanNetworks(): joins without scanning every channel first
 
 }  // namespace oatcore

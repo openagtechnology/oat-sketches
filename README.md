@@ -71,7 +71,7 @@ instrument from a $12 thermometer. It's all one stream of data you keep.
 | [**Load-Cell Watering Node**](oat-loadcell-water/) | Pot weight and water use, plus a local weigh-and-water loop | HX711 | Source — build & flash |
 | [**LoRa Field Node**](oat-lora-field-node/) | DS18B20, SHT-30, light and soil probes on one board, broadcast over private 915 MHz LoRa | 1-Wire · I²C · analog · LoRa | **Live** — [flash from the browser](https://openagriculturetechnology.com/build/sketches/lora-field-node/) |
 | [**LoRa Gateway**](oat-lora-gateway/) | Every LoRa Field Node in range, pushed as oat-ods; a pod port for a cabled listener | LoRa 915 MHz in · Wi-Fi out | **Live** — [flash from the browser](https://openagriculturetechnology.com/build/sketches/lora-gateway/) |
-| [**Weather-Station Listener**](oat-weather-listener/) | The AcuRite, La Crosse, Oregon and Ecowitt / Ambient stations you already own — ~220 rtl_433 device types | 433 / 915 MHz OOK (CC1101 or SX1276) | **Live** — [flash from the browser](https://openagriculturetechnology.com/build/sketches/weather-station-listener/) |
+| [**Weather-Station Listener**](oat-weather-listener/) | The weather station and wireless sensors you already own, in three builds: an AcuRite Iris on a two-dollar receiver (heard on our bench); AcuRite, La Crosse TX141, Oregon and the 433 MHz on-off-keying long tail on a CC1101 (223 rtl_433 decoders, beta); an FSK build for Ecowitt / Ambient, La Crosse View and Bresser, compiled and not yet offered | 433 MHz OOK (bare receiver, CC1101 or SX1276); FSK on the bench | **Live** — [flash from the browser](https://openagriculturetechnology.com/build/sketches/weather-station-listener/) |
 
 **Status, honestly:** *Live* means compiled images are published and you can flash
 from the browser on the site — no IDE, no command line. *Source* means the code is
@@ -156,7 +156,7 @@ sample payloads — lives in the
 Listed so the library shows its shape — not yet written:
 **Rule-Driven Relay** (the
 Control-side conversation, with fail-safe defaults spelled out). The
-soil-moisture node, the 915 MHz weather listener and the LoRa pair, once on this list, are live above.
+soil-moisture node, the weather-station listener and the LoRa pair, once on this list, are live above.
 
 ## Repository layout
 
