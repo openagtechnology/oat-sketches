@@ -50,6 +50,9 @@
      21 / 22  I2C SDA / SCL (SHT-30, SCD4x)      the rest are settings, off until set
 
    CHANGELOG
+     3.0.7  A float pin must have a pull-up: GPIO 34 to 39 (input-only, with none)
+            are refused for the floats, with the reason, and a saved one is turned
+            off at start. A float there read at random. Nothing else changed.
      3.0.6  First public release, after running on our bench. Pairing a plug no
             longer strands the timer's page: page requests give up after a few
             seconds and reconnect, Pair says what is happening and counts the
@@ -80,11 +83,11 @@
 // 1. Identity
 // ---------------------------------------------------------------------------
 #define TIER        "oat-cycle-timer-plus"
-#define FW_SEMVER   "3.0.6"
+#define FW_SEMVER   "3.0.7"
 #if defined(OAT_CT_BLE)
-#define FW_VERSION  "OAT-Cycle-Timer-Plus/3.0.6+ble"
+#define FW_VERSION  "OAT-Cycle-Timer-Plus/3.0.7+ble"
 #else
-#define FW_VERSION  "OAT-Cycle-Timer-Plus/3.0.6"
+#define FW_VERSION  "OAT-Cycle-Timer-Plus/3.0.7"
 #endif
 #define NVS_NS      "oattimer3"       // its own: a 2.0 board reflashed to 3.0 starts clean
 
@@ -217,8 +220,18 @@ PINFIELD(ldr,    g_ldrPin,    true,  false, true,  "Light pin")
 PINFIELD(ds,     g_dsPin,     true,  true,  false, "Water probe pin")
 PINFIELD(sda,    g_sda,       true,  true,  false, "SDA pin")
 PINFIELD(scl,    g_scl,       true,  true,  false, "SCL pin")
-PINFIELD(fl1,    g_floatPin[0], true, false, false, "Tower 1 float pin")
-PINFIELD(fl2,    g_floatPin[1], true, false, false, "Tower 2 float pin")
+// A float switch closes to GND and is read through the pin's internal pull-up, so it needs a
+// pin that has one: GPIO 34-39 are input-only with no pull-up, and a float there floats
+// (3.0.7; 3.0.6 accepted them). A saved 34-39 is refused at start too, so the float turns off.
+#define FLOATFIELD(name, var, label) \
+  static String get_##name() { return pinStr(var); } \
+  static bool set_##name(const String& v, String& why) { int p; \
+    if (!parsePinOrOff(v, p, true, false, false, why)) { why = String(label) + ": " + why; return false; } \
+    if (p >= 34) { why = String(label) + ": GPIO " + String(p) + " has no pull-up (34 to 39 are input-only, with none), so a float switch there would read at random. Use 25, 26, 27, 32 or 33."; \
+                   Serial.println("[timer] " + why); return false; } \
+    var = p; return true; }
+FLOATFIELD(fl1, g_floatPin[0], "Tower 1 float pin")
+FLOATFIELD(fl2, g_floatPin[1], "Tower 2 float pin")
 static String getCoil()  { return g_coilLow ? "low" : "high"; }
 static bool   setCoil(const String& v, String& why) { return lowHigh(v, g_coilLow, "The relay switches on with", why); }
 static String getWired() { return g_wiredNC ? "nc" : "no"; }
@@ -258,7 +271,7 @@ static const oatcore::Field FIELDS[] = {
   { "ds_pin",    "Water probe pin, DS18B20 (or off)", "One wire for up to 4 probes, a 4.7 k&Omega; pull-up to 3V3. One probe per reservoir.", get_ds, set_ds },
   { "sda_pin",   "I2C SDA pin (or off)", "21 is the ESP32's usual. The SHT-30 (air) and the SCD40/41 (CO2) share it.", get_sda, set_sda },
   { "scl_pin",   "I2C SCL pin (or off)", "22 is the ESP32's usual.", get_scl, set_scl },
-  { "float1_pin","Tower 1 float pin (or off)", "The float switch between this pin and GND. For the page only: it never stops a pump.", get_fl1, set_fl1 },
+  { "float1_pin","Tower 1 float pin (or off)", "The float switch between this pin and GND: 25, 26, 27, 32 or 33 (34-39 have no pull-up). For the page only: it never stops a pump.", get_fl1, set_fl1 },
   { "float2_pin","Tower 2 float pin (or off)", "Same, for tower 2's reservoir.", get_fl2, set_fl2 },
   { "float_low", "Low water when the float switch is (open or closed)", "Try it: lift the float by hand and see which way the page goes.", getFloatLow, setFloatLow },
   { "co2_asc",   "CO2 self-calibration (on or off)", "Off: it assumes it sees fresh air every week, which a grow room is not. Calibrate in fresh air from the timer page instead.", getAsc, setAsc },

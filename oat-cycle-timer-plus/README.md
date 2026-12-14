@@ -98,8 +98,9 @@ plug, a Bluetooth sensor, and both networks at once (see [Bench status](#bench-s
 | Tower 2 relay, DS18B20, float 1, float 2 | settings | off until set on the setup page |
 
 Strapping pins are refused for relays (they change level while the board boots, so
-the relay would click at every power-up). A float sits between its pin and GND (the
-internal pull-up is used), and "Low water when the float switch is" says which way
+the relay would click at every power-up). A float sits between its pin and GND and is
+read through the pin's internal pull-up, so it needs a pin that has one: 25, 26, 27,
+32 or 33 (34 to 39 have none and are refused), and "Low water when the float switch is" says which way
 round yours closes.
 
 **Plugs.** Tasmota plugs, proven on our bench with Martin Jerry V06 plugs running
@@ -171,7 +172,7 @@ image: `ble` · `ble find` · `ble use <MAC,MAC>`.
 
 | | |
 |---|---|
-| Run on our bench (3.0.6, December 2026) | one tower; a pump plug and a lights plug paired and switching; one Govee Bluetooth sensor; the farm's Wi-Fi and the timer's own network at once, with pushes reaching the endpoint (398 sent, none failed, over seven hours); restarts and an update keeping every setting |
+| Run on our bench (3.0.6, December 2026; 3.0.7 changes only the float-pin check) | one tower; a pump plug and a lights plug paired and switching; one Govee Bluetooth sensor; the farm's Wi-Fi and the timer's own network at once, with pushes reaching the endpoint (398 sent, none failed, over seven hours); restarts and an update keeping every setting |
 | Not yet run on our bench | tower 2; four plugs at once; a lights plug keeping its schedule with the timer unplugged; the floats; DS18B20, SHT-30 and CO2 |
 
 Prove the rest on your bench, and tell us what you find.
@@ -246,6 +247,10 @@ Use more boards, one per pair of towers, or drive several pumps from one plug th
 a contactor.
 
 ## Changelog
+
+**3.0.7 (December 2026).** A float pin must have a pull-up: GPIO 34 to 39, which are
+input-only with none, are refused for the floats with the reason, and a saved one is
+turned off at start. A float there read at random. Nothing else changed from 3.0.6.
 
 **3.0.6 (December 2026), the first public release.** Pairing a plug no longer strands
 the timer's page: page requests give up after a few seconds and reconnect, Pair says
