@@ -10,8 +10,8 @@ dest_dir, mapping the PlatformIO mcu name to the ESP Web Tools chipFamily. This
 sketch builds one board today (classic ESP32); adding a chip = add an env in
 platformio.ini, and this picks it up with no edits here.
 
-An update keeps the board's settings (Mark, 2026-12-13, D#1039; this replaced D#248's
-"a fresh flash wipes NVS on purpose"). Each image is installed as two parts around the
+An update keeps the board's settings (since 2026-12-13; until then every flash wiped
+them on purpose). Each image is installed as two parts around the
 settings partition (keep_settings_parts). `new_install_prompt_erase` stays TRUE: the
 installer offers Erase, unticked, for handing a board on or rescuing a broken flash, and
 the site asks the grower to confirm before it wipes anything.
@@ -36,7 +36,7 @@ FAMILY = {
 def keep_settings_parts(merged):
     """The installer parts for one merged image: everything before the settings (NVS)
     partition, then everything after it, so a flash leaves the board's settings alone and
-    an update keeps its Wi-Fi, endpoint and the rest (Mark, 2026-12-13, D#1039). Ticking
+    an update keeps its Wi-Fi, endpoint and the rest. Ticking
     Erase in the installer still wipes the whole board. The merged image stays beside the
     parts for esptool users, who flash it at 0x0 (and so start clean)."""
     import struct

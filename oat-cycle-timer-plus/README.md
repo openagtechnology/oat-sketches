@@ -12,12 +12,12 @@ One sketch in the <a href="../">OAT Sketch Library</a>. They all share one setup
 <a href="https://openagriculturetechnology.com/standard/">oat-ods</a> format to an endpoint you own.</p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/status-beta_·_build_from_source-e9c46a" alt="Status: beta, build from source">
+  <img src="https://img.shields.io/badge/status-beta_·_flash_from_the_browser-e9c46a" alt="Status: beta, flash from the browser">
   <img src="https://img.shields.io/badge/outputs-relay_·_Tasmota_plugs-0969da" alt="Outputs: a relay and Tasmota smart plugs">
   <img src="https://img.shields.io/badge/chip-classic_ESP32-555" alt="Chip: classic ESP32">
   <img src="https://img.shields.io/badge/schema-oat--ods%2F0.3-6a994e" alt="Schema: oat-ods/0.3">
   <img src="https://img.shields.io/badge/license-Apache--2.0-blue" alt="License: Apache-2.0 (the Bluetooth image: GPL, see below)">
-  <a href="https://openagriculturetechnology.com/build/sketches/cycle-timer/"><img src="https://img.shields.io/badge/site-cycle_timer-333" alt="Site: the Cycle Timer page"></a>
+  <a href="https://openagriculturetechnology.com/build/sketches/cycle-timer-3/"><img src="https://img.shields.io/badge/site-sketch_page-333" alt="Site: sketch page"></a>
 </p>
 
 ---
@@ -45,10 +45,13 @@ It grows from the [Day/Night Cycle Timer](https://openagriculturetechnology.com/
 (one tower, one relay or plug, day and night told apart by a light sensor). 3.0 adds
 the second tower, the lights, the sensors and the farm's network.
 
+**[Flash it from the browser](https://openagriculturetechnology.com/build/sketches/cycle-timer-3/)**: the
+site page installs either image over USB via ESP Web Tools (Chrome or Edge), with the
+wiring drawing, the setup steps and a printable setup card. Or [build it](#build) with
+PlatformIO.
+
 **Status: beta.** It has run on our bench with one tower, a pump plug and a lights
 plug, a Bluetooth sensor, and both networks at once (see [Bench status](#bench-status)).
-There is no browser install for it yet: that comes with its page on the site. Until
-then, [build it](#build) with PlatformIO.
 
 ## What it does
 
@@ -108,7 +111,9 @@ within 20 to 40 seconds.
 
 ## Set it up
 
-1. **Build and flash** it with PlatformIO ([Build](#build), below).
+1. **Flash it from the browser** at the
+   [sketch's site page](https://openagriculturetechnology.com/build/sketches/cycle-timer-3/)
+   (Chrome or Edge, ESP Web Tools), or build it yourself ([Build](#build), below).
 2. Join the timer's own Wi-Fi, `OAT-Timer3-XXXXXX`, password `oatsetup` until you
    change it, and open `192.168.4.1`. That network stays up: the plugs live on it.
 3. On **Setup**, give it your farm's Wi-Fi and an endpoint (webhook URL or MQTT).
@@ -189,6 +194,10 @@ It links three shared libraries: [`../lib/oat_node_core/`](../lib/oat_node_core/
 smart-plug output) and, in the BLE image, [`../lib/oat_ble/`](../lib/oat_ble/).
 
 ## Build
+
+**You don't need this section to use the timer**: it flashes from the browser on
+[its site page](https://openagriculturetechnology.com/build/sketches/cycle-timer-3/).
+Building it yourself:
 
 ```bash
 pipx install platformio        # or: pip install --user platformio

@@ -33,7 +33,7 @@ FAMILY = {
 def keep_settings_parts(merged):
     """The installer parts for one merged image: everything before the settings (NVS)
     partition, then everything after it, so a flash leaves the board's settings alone and
-    an update keeps its Wi-Fi, endpoint and the rest (Mark, 2026-12-13, D#1039). Ticking
+    an update keeps its Wi-Fi, endpoint and the rest. Ticking
     Erase in the installer still wipes the whole board. The merged image stays beside the
     parts for esptool users, who flash it at 0x0 (and so start clean)."""
     import struct
