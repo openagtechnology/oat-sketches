@@ -18,6 +18,12 @@ THIRD-PARTY CODE THAT CHANGES THE LICENCE OF A BUILT IMAGE
   the project .zip beside it and the matching tag on GitHub. The bare-receiver weather-listener build links
   neither library and stays Apache-2.0. See each sketch's NOTICE.
 
+  oat-night-eyes links Adafruit NeoPixel (https://github.com/adafruit/Adafruit_NeoPixel), LGPL-3.0
+  (LICENSES/LGPL-3.0-or-later.txt, which builds on LICENSES/GPL-3.0-or-later.txt). Its source and its built
+  image stay Apache-2.0 for our code; the library inside the image stays LGPL-3.0. The exact source of every
+  published Night Eyes image is the project .zip beside it on the site, so the library can be replaced and
+  the image rebuilt.
+
 OTHER DEPENDENCIES (not redistributed here; fetched by PlatformIO at build time)
   ESP-IDF / arduino-esp32 (Apache-2.0 / LGPL-2.1), ArduinoJson (MIT), NimBLE-Arduino (Apache-2.0),
   and the libraries named in each sketch's platformio.ini, each under its own licence.
