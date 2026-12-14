@@ -172,7 +172,7 @@ image: `ble` · `ble find` · `ble use <MAC,MAC>`.
 
 | | |
 |---|---|
-| Run on our bench (3.0.6, December 2026; 3.0.7 changes only the float-pin check) | one tower; a pump plug and a lights plug paired and switching; one Govee Bluetooth sensor; the farm's Wi-Fi and the timer's own network at once, with pushes reaching the endpoint (398 sent, none failed, over seven hours); restarts and an update keeping every setting |
+| Run on our bench (3.0.6 and 3.0.7, December 2026) | one tower; a pump plug and a lights plug paired and switching; one Govee Bluetooth sensor; the farm's Wi-Fi and the timer's own network at once, with pushes reaching the endpoint (398 sent, none failed, over seven hours); restarts and two updates keeping every setting; 3.0.7's float-pin check refusing GPIO 34 |
 | Not yet run on our bench | tower 2; four plugs at once; a lights plug keeping its schedule with the timer unplugged; the floats; DS18B20, SHT-30 and CO2 |
 
 Prove the rest on your bench, and tell us what you find.
