@@ -1,0 +1,5 @@
+oat-cycle-timer-plus (OAT Cycle Timer 3.0) — NOTICE
+Source: Apache-2.0 (see ../LICENSE). The esp32 image links no GPL code and stays Apache-2.0. The esp32-ble image
+links Theengs Decoder (GPL-3.0) through lib/oat_ble, so a BUILT esp32-ble image is distributed under
+GPL-3.0-or-later (../LICENSES/GPL-3.0-or-later.txt). The corresponding source is this project .zip and the
+matching tag at https://github.com/openagtechnology/oat-sketches.

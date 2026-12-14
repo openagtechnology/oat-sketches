@@ -26,7 +26,7 @@ small self-describing message, and push it to an endpoint the grower chooses —
 webhook or an MQTT broker. That's the whole contract. The endpoint can be
 [Home Assistant](https://openagriculturetechnology.com/home-assistant/), a
 database on a Raspberry Pi, a spreadsheet-feeding script, or the
-[free test endpoint](https://openagriculturetechnology.com/standard/test-endpoint/)
+[Open Agriculture Technology Test Endpoint](https://iot-test.openagriculturetechnology.com/)
 where you can watch your first reading arrive — or a receiver you run yourself,
 in one command, from this repo's [`endpoint/`](endpoint/) directory.
 
@@ -72,6 +72,7 @@ instrument from a $12 thermometer. It's all one stream of data you keep.
 | [**LoRa Field Node**](oat-lora-field-node/) | DS18B20, SHT-30, light and soil probes on one board, broadcast over private 915 MHz LoRa | 1-Wire · I²C · analog · LoRa | **Live** — [flash from the browser](https://openagriculturetechnology.com/build/sketches/lora-field-node/) |
 | [**LoRa Gateway**](oat-lora-gateway/) | Every LoRa Field Node in range, pushed as oat-ods; a pod port for a cabled listener | LoRa 915 MHz in · Wi-Fi out | **Live** — [flash from the browser](https://openagriculturetechnology.com/build/sketches/lora-gateway/) |
 | [**Weather-Station Listener**](oat-weather-listener/) | The weather station and wireless sensors you already own, in three builds: an AcuRite Iris on a two-dollar receiver (heard on our bench); AcuRite, La Crosse TX141, Oregon and the 433 MHz on-off-keying long tail on a CC1101 (223 rtl_433 decoders, beta); an FSK build for Ecowitt / Ambient, La Crosse View and Bresser, compiled and not yet offered | 433 MHz OOK (bare receiver, CC1101 or SX1276); FSK on the bench | **Live** — [flash from the browser](https://openagriculturetechnology.com/build/sketches/weather-station-listener/) |
+| [**Cycle Timer 3.0**](oat-cycle-timer-plus/) | Waters and lights two towers on day and night patterns and a time-of-day lights schedule, through a relay or up to four Tasmota smart plugs; floats, DS18B20, SHT-30, CO₂ and Bluetooth sensors | Relay · Tasmota plugs · 1-Wire · I²C · BLE | **Beta** — build & flash (the browser install comes with its site page) |
 
 **Status, honestly:** *Live* means compiled images are published and you can flash
 from the browser on the site — no IDE, no command line. *Source* means the code is
@@ -167,6 +168,8 @@ lib/oat_ods/         the shared oat-ods encoder + measurand vocabulary
 lib/oat_sign/        the shared HMAC push signer
 lib/oat_node_core/   the shared node core (config, Wi-Fi, portal, push engine)
 lib/oat_lora/        the LoRa over-air frame + codebook and the Heltec radio pin maps
+lib/oat_ble/         the Bluetooth scan + Theengs decode (the BLE images)
+lib/oat_control/     control outputs: a Tasmota smart plug switched over the node's own network
 oat-node-template/   the starting point for a new sketch
 docs/                images and shared documentation
 ```
@@ -178,7 +181,9 @@ docs/                images and shared documentation
   [Theengs Decoder](https://decoder.theengs.io/) (GPL-family) and
   `oat-weather-listener/` on [rtl_433_ESP](https://github.com/NorthernMan54/rtl_433_ESP)
   (GPL-3.0), so distributed binaries of those two sketches inherit GPL
-  obligations — each README says so plainly.
+  obligations — each README says so plainly. The Bluetooth images of
+  `oat-lora-field-node/` and `oat-cycle-timer-plus/` link Theengs Decoder too, and
+  carry the same obligations; their plain images do not.
 - **Documentation and text:** [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) —
   credit "Open Agriculture Technology (openagriculturetechnology.com)".
 - **The OAT name and logo** identify the project and aren't part of the code

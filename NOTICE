@@ -9,6 +9,8 @@ LICENSING
 
 THIRD-PARTY CODE THAT CHANGES THE LICENCE OF A BUILT IMAGE
   oat-ble-listener links Theengs Decoder (https://github.com/theengs/decoder), GPL-3.0.
+  The Bluetooth images of oat-lora-field-node and oat-cycle-timer-plus link Theengs Decoder too, through lib/oat_ble;
+  their plain images do not.
   oat-weather-listener's CC1101 builds link rtl_433_ESP (https://github.com/NorthernMan54/rtl_433_ESP), GPL-3.0,
   which carries the rtl_433 project's decoders (https://github.com/merbanan/rtl_433), GPL-2.0-or-later.
   The SOURCE of those two sketches stays Apache-2.0. Any BUILT IMAGE that links those libraries is distributed

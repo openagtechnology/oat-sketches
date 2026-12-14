@@ -5,7 +5,7 @@ SPDX-PackageDownloadLocation = "https://github.com/openagtechnology/oat-sketches
 
 # Code (sketches, shared libraries, build and publish scripts): Apache-2.0, headers in each file.
 # Prose (READMEs, docs): CC BY 4.0. Data and manifests: Apache-2.0.
-# Two sketches link GPL-3.0 libraries (see NOTICE): their BUILT IMAGES are GPL-3.0-or-later.
+# Some sketches' images link GPL-3.0 libraries (see NOTICE): those BUILT IMAGES are GPL-3.0-or-later.
 
 [[annotations]]
 path = ["**/*.md", "docs/**"]

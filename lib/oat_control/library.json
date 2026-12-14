@@ -1,0 +1,9 @@
+{
+  "name": "oat_control",
+  "version": "0.2.0",
+  "description": "OAT control outputs, shared by the OAT controller sketches (the Cycle Timer). 0.1.0: the network-plug output, a Tasmota smart plug switched over the node's own network with its safe state held by the plug itself.",
+  "keywords": "oat, control, relay, smart plug, tasmota, esp32",
+  "frameworks": "arduino",
+  "platforms": "espressif32",
+  "headers": "oat_plug.h"
+}
