@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-FileCopyrightText: 2026 Open Agriculture Technology Collective
 # SPDX-License-Identifier: Apache-2.0
-# Build OAT Cycle Timer 3.0 (both images) and assemble the web-installer payload (merged
+# Build OAT Tower Controller (both images) and assemble the web-installer payload (merged
 # factory bin + manifests) into the OAT site assets, ready to rsync to the site.
 #
 # Prereq: PlatformIO core only (no Arduino IDE):
@@ -17,7 +17,7 @@ cd "$(dirname "$0")"
 ASSETS="${OAT_SITE_ASSETS:-out/site-assets}"
 VERSION="$(grep -oE 'FW_SEMVER +"[^"]+"' oat_cycle_timer_plus.ino | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1)"
 
-echo "==> OAT Cycle Timer 3.0 v${VERSION}"
+echo "==> OAT Tower Controller v${VERSION}"
 if [ -n "${SKIP_BUILD:-}" ] && compgen -G "out/firmware-*.bin" >/dev/null; then
   echo "    SKIP_BUILD set and out/ has bins — using them as-is"
 else

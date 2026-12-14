@@ -71,7 +71,7 @@ def main():
     version = sys.argv[1] if len(sys.argv) > 1 else "0.0.0"
     dest = sys.argv[2] if len(sys.argv) > 2 else "."
     common = {
-        "name": "OAT Cycle Timer 3.0",
+        "name": "OAT Tower Controller",
         "version": version,
         "funding_url": "https://openagriculturetechnology.com",
         "new_install_prompt_erase": True,

@@ -1,6 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Open Agriculture Technology Collective
 // SPDX-License-Identifier: Apache-2.0
-// The Cycle Timer 3.0 control page, served at "/" inside the core's page shell.
+// The OAT Tower Controller control page, served at "/" inside the core's page shell.
 //
 // It lives in a header on purpose: the Arduino builder scans the .ino for
 // functions to prototype, and it reads the JavaScript inside a raw string as C.
@@ -31,11 +31,11 @@ input[type=range]{padding:0;accent-color:#2e7d54}
 .plugrow button,.plugrow select{padding:.5rem .6rem;border-radius:8px;border:1px solid #344743;background:#1d2b29;color:#e7efe9;cursor:pointer}
 .chk{display:flex;gap:.5rem;align-items:center;margin:.4rem 0;font-size:.9rem}.chk input{width:auto}
 </style>
-<h1>Cycle Timer 3.0</h1>
+<h1>Tower Controller</h1>
 <div class="pair"><span>Clock</span><b id="clk">&ndash;</b><span>Farm Wi-Fi</span><b id="net">&ndash;</b></div>
 <div class="muted bad" id="note"></div>
 <div id="towers"></div>
-<label class="chk"><input type="checkbox" id="two"> A second tower on this timer</label>
+<label class="chk"><input type="checkbox" id="two"> A second tower on this controller</label>
 
 <template id="tt">
 <div class="tower">
@@ -84,7 +84,7 @@ input[type=range]{padding:0;accent-color:#2e7d54}
 <select id="power"><option value="0">Water first, then carry on</option><option value="1">Rest first, then carry on</option></select>
 
 <h2>Smart plugs</h2>
-<div class="muted">Up to four Tasmota plugs on this timer's own Wi-Fi: a pump and the lights for each tower. Each keeps its own safe state if the timer goes quiet.</div>
+<div class="muted">Up to four Tasmota plugs on this controller's own Wi-Fi: a pump and the lights for each tower. Each keeps its own safe state if the controller goes quiet.</div>
 <div id="plugs"></div>
 <div class="row2"><div class="muted" id="plugmsg">&nbsp;</div><button class="go" id="find">Find plugs</button></div>
 <div id="found"></div>
@@ -97,7 +97,7 @@ input[type=range]{padding:0;accent-color:#2e7d54}
 <div id="heard"></div><div class="row2"><div class="muted" id="btmsg">&nbsp;</div><button class="go" id="btfind">Find Bluetooth sensors</button></div></div>
 
 <h2>Clock</h2>
-<div class="muted">The timer takes the time from the internet once it is on the farm's Wi-Fi, and the time zone from this phone. Until then it uses this phone's clock.</div>
+<div class="muted">The controller takes the time from the internet once it is on the farm's Wi-Fi, and the time zone from this phone. Until then it uses this phone's clock.</div>
 <label class="chk"><input type="checkbox" id="stdtime"> Keep standard time all year (no daylight saving: the lights schedule never moves an hour)</label>
 <div class="muted" id="clkmsg"></div>
 
@@ -142,7 +142,7 @@ function render(all){
  $('fw').textContent=S.fw+(S.ble?' + Bluetooth':'');
  if(S.mem){var M=S.mem;$('mem').textContent='Memory: '+(M.free/1024|0)+' KB free, largest block '+(M.big/1024|0)+' KB'+(M.low?' · lowest '+M.low+' bytes at '+when(M.at)+', after '+M.what:'')}$('note').textContent=S.note;
  $('clk').textContent=S.clock.now+(S.clock.ok?'':S.clock.set?'':' (open this page on a phone with the right time)');
- var N=S.net;$('net').textContent=N.wifi?'on, '+N.ip+(N.pushago>=0?(N.lastok?' · last push OK ':' · last push failed ')+N.pushago+' s ago':' · no push yet'):'not joined (set it on Setup; the timer runs without it)';
+ var N=S.net;$('net').textContent=N.wifi?'on, '+N.ip+(N.pushago>=0?(N.lastok?' · last push OK ':' · last push failed ')+N.pushago+' s ago':' · no push yet'):'not joined (set it on Setup; the controller runs without it)';
  for(var t=0;t<2;t++){var x=S.t[t],el=TW[t];el.className='tower'+(t==1&&S.towers<2?' hide':'');
   K(t,'pump').textContent=x.pump?'Pump on':'Pump off';K(t,'dot').className='dot'+(x.pump?' live':'');K(t,'why').textContent=x.why;
   K(t,'pause').textContent=x.phase==4?'Resume now':'Snooze';
@@ -161,10 +161,10 @@ function render(all){
  $('log').innerHTML=S.log.length?S.log.slice(0,24).map(function(e){var t=EV[e[1]]||'?';
    if(e[1]==1)t+=' '+hms(e[3]);if(e[1]==4)t+=' for '+e[3]+' min';if(e[1]>=8&&e[1]<=12)t+=': '+ROLE[e[3]];if(e[1]==17)t+=' to '+e[3]+' ppm';
    var tw=(S.towers==2&&[1,2,3,4,5,13,14].indexOf(e[1])>=0)?'Tower '+(e[2]+1)+': ':'';return '<b>'+when(e[0])+'</b> '+tw+t}).join('<br>'):'Nothing yet.';
- $('wire').textContent='If the board fails or loses power, a relay-wired pump '+(S.nc?'keeps running (wired to NC).':'stops (wired to NO).')+' Each smart plug does what you chose for it, about two minutes after the timer goes quiet.';
+ $('wire').textContent='If the board fails or loses power, a relay-wired pump '+(S.nc?'keeps running (wired to NC).':'stops (wired to NO).')+' Each smart plug does what you chose for it, about two minutes after the controller goes quiet.';
  $('plugs').innerHTML=S.plugs.map(function(P,k){if(k>=2&&S.towers<2&&!P.have)return '';var light=k%2==1,opts=light?[[0,'Keep the schedule'],[1,'Lights on'],[2,'Lights off']]:[[1,'Keeps running'],[0,'Stops']];
   return '<div class="tower"><b>'+ROLE[k]+'</b> <span class="muted">'+(!P.have?'not paired':P.mac+(P.up?' · answering'+(P.ago>=0?', '+P.ago+' s ago':''):' · not answering')+(P.up&&!P.set?' · sending its settings':'')+(P.note?' · '+esc(P.note):''))+'</span>'+
-  (P.have?'<div class="muted">If the timer goes quiet, '+(light?'these lights':'this pump')+':</div><div class="seg">'+opts.map(function(o){return '<button data-r="'+k+'" data-v="'+o[0]+'" class="'+(P.fail==o[0]?'on':'')+'">'+o[1]+'</button>'}).join('')+'</div><a href="#" data-forget="'+k+'" class="muted">Forget this plug</a>':'')+'</div>'}).join('');
+  (P.have?'<div class="muted">If the controller goes quiet, '+(light?'these lights':'this pump')+':</div><div class="seg">'+opts.map(function(o){return '<button data-r="'+k+'" data-v="'+o[0]+'" class="'+(P.fail==o[0]?'on':'')+'">'+o[1]+'</button>'}).join('')+'</div><a href="#" data-forget="'+k+'" class="muted">Forget this plug</a>':'')+'</div>'}).join('');
  [].forEach.call($('plugs').querySelectorAll('.seg button'),function(b){b.onclick=function(){post('/api/plug','a=fail&role='+b.dataset.r+'&v='+b.dataset.v).then(function(r){$('plugmsg').textContent=r.result})}});
  [].forEach.call($('plugs').querySelectorAll('[data-forget]'),function(a){a.onclick=function(e){e.preventDefault();if(confirm('Forget this plug? It keeps its last settings until it is paired again.'))plugAct('a=forget&role='+a.dataset.forget)}});
  if(S.pairing||S.pairwait||(S.pairago>=0&&S.pairago<300)){if(S.pairmsg)$('plugmsg').textContent=S.pairmsg}
@@ -179,7 +179,7 @@ function render(all){
 }
 function settings(s){return JSON.stringify([s.towers,s.dusk,s.change,s.power,s.t.map(function(x){return [x.day,x.night,x.on,x.off,x.sched]})])}
 function poll(){if(busy){setTimeout(poll,1500);return}
- F('/api/state',{},5000).then(function(r){return r.json()}).then(function(s){if(busy||Object.keys(q).length)return;var redraw=!S||settings(s)!=sig;S=s;T=Date.now();render(redraw);if(redraw){sig=settings(s);side()}}).catch(function(){if(pairT&&Date.now()-pairT<120000){var w=Math.round((Date.now()-pairT)/1000);$('clk').textContent='Pairing ('+w+' s)';$('plugmsg').textContent='Pairing: the timer is away talking to the plug ('+w+' s). It comes back by itself in about 10 to 30 seconds; this page reconnects without a refresh.'}else $('clk').textContent='Not connected to the timer. Are you on its Wi-Fi?'}).then(function(){setTimeout(poll,1500)})}
+ F('/api/state',{},5000).then(function(r){return r.json()}).then(function(s){if(busy||Object.keys(q).length)return;var redraw=!S||settings(s)!=sig;S=s;T=Date.now();render(redraw);if(redraw){sig=settings(s);side()}}).catch(function(){if(pairT&&Date.now()-pairT<120000){var w=Math.round((Date.now()-pairT)/1000);$('clk').textContent='Pairing ('+w+' s)';$('plugmsg').textContent='Pairing: the controller is away talking to the plug ('+w+' s). It comes back by itself in about 10 to 30 seconds; this page reconnects without a refresh.'}else $('clk').textContent='Not connected to the controller. Are you on its Wi-Fi?'}).then(function(){setTimeout(poll,1500)})}
 function side(){function v(id,val){var e=$(id);if(e!==document.activeElement)e.value=val}v('dusk',S.dusk);$('duskv').textContent=S.dusk;$('onv').textContent=Math.min(S.dusk+8,99);v('change',S.change);v('power',S.power)}
 $('two').onchange=function(){send(0,'towers',this.checked?2:1)};
 $('dusk').oninput=function(){$('duskv').textContent=this.value;$('onv').textContent=Math.min(+this.value+8,99);send(0,'dusk',this.value)};
@@ -200,7 +200,7 @@ $('find').onclick=function(){$('plugmsg').textContent='Looking for plugs (a few 
   f.near.forEach(function(n){h+='<div class="plugrow"><span>On this network <b>'+n.mac+'</b>'+(n.role>=0?' ('+ROLE[n.role]+')':'')+'</span>'+roleSel()+'<button data-b="a=use&mac='+n.mac+'">Use</button></div>'});
   $('found').innerHTML=h;$('plugmsg').textContent=h?'Pick what each plug is for, then Pair (a new plug) or Use (one already on this network). Not sure which open network is the plug? Unplug it and Find again: the one that goes is the plug.':'No plugs found. A Tasmota plug waiting to be paired shows an open Wi-Fi network named tasmota- and some letters. Press its button 6 times quickly to put it in that mode.';
   [].forEach.call($('found').querySelectorAll('button'),function(b){b.onclick=function(){var sel=b.previousElementSibling,body=b.dataset.b+'&role='+sel.value;
-   if(body.indexOf('a=pair&')==0){pairT=Date.now();$('found').innerHTML='';$('plugmsg').textContent='Pairing '+decodeURIComponent(body.split('ssid=')[1].split('&')[0])+' as '+ROLE[+sel.value]+'. The timer leaves the network for 10 to 30 seconds to talk to the plug; this page waits and reconnects by itself.';
+   if(body.indexOf('a=pair&')==0){pairT=Date.now();$('found').innerHTML='';$('plugmsg').textContent='Pairing '+decodeURIComponent(body.split('ssid=')[1].split('&')[0])+' as '+ROLE[+sel.value]+'. The controller leaves the network for 10 to 30 seconds to talk to the plug; this page waits and reconnects by itself.';
     post('/api/plug',body).then(function(r){$('plugmsg').textContent=r.result}).catch(function(){})}
    else plugAct(body)}})
  }).catch(function(){$('plugmsg').textContent='The search did not finish. Try again.'})};
@@ -208,7 +208,7 @@ $('co2cal').onclick=function(){if(confirm('Is the CO2 sensor in fresh outdoor ai
 function bt(b){post('/api/ble',b).then(function(r){var h='';
   r.heard.forEach(function(d){h+='<label class="chk"><input type="checkbox" value="'+d.mac+'"'+(r.chosen.indexOf(d.mac.toUpperCase())>=0?' checked':'')+'> '+esc((d.brand+' '+d.model+' '+d.name).trim()||d.mac)+' '+(d.t===null?'':d.t.toFixed(1)+' °C ')+(d.h===null?'':d.h.toFixed(0)+'% RH ')+'<span class="muted">'+d.mac+', '+d.rssi+' dBm</span></label>'});
   if(h&&!r.finding)h+='<button class="go" id="btkeep">Keep the ticked ones (up to 4)</button>';
-  $('heard').innerHTML=h;$('btmsg').textContent=r.result||(r.finding?'Listening, '+r.left+' s left...':(h?'Tick the ones that belong to this timer.':'Nothing heard. Is the sensor close, with a battery in?'));
+  $('heard').innerHTML=h;$('btmsg').textContent=r.result||(r.finding?'Listening, '+r.left+' s left...':(h?'Tick the ones that belong to this controller.':'Nothing heard. Is the sensor close, with a battery in?'));
   if(r.finding)setTimeout(function(){bt('a=list')},3000);
   var k=$('btkeep');if(k)k.onclick=function(){var m=[].map.call($('heard').querySelectorAll('input:checked'),function(e){return e.value}).join(',');bt('a=use&macs='+encodeURIComponent(m))}})}
 $('btfind').onclick=function(){bt('a=find')};
@@ -224,6 +224,6 @@ function posixTZ(stdOnly){var y=new Date().getFullYear(),j=new Date(y,0,1).getTi
 function sendClock(){var std=$('stdtime').checked;localStorage.setItem('oatStd',std?'1':'');
  post('/api/clock','tz='+encodeURIComponent(posixTZ(std))+'&epoch='+Math.floor(Date.now()/1000)).then(function(r){if(r.result)$('clkmsg').textContent=r.result})}
 $('stdtime').checked=!!localStorage.getItem('oatStd');$('stdtime').onchange=sendClock;
-document.title='Cycle Timer 3.0';build();sendClock();poll();
+document.title='Tower Controller';build();sendClock();poll();
 </script>
 )HTML";

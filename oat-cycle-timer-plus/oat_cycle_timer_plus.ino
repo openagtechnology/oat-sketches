@@ -1,11 +1,11 @@
 // SPDX-FileCopyrightText: 2026 Open Agriculture Technology Collective
 // SPDX-License-Identifier: Apache-2.0
 /* =============================================================================
-   OAT Cycle Timer 3.0  —  the Day/Night Cycle Timer for two towers,
-   with smart plugs, sensors and the farm's Wi-Fi
+   OAT Tower Controller  —  the OAT Cycle Timer grown up: two towers' pumps
+   and lights, smart plugs, sensors and the farm's Wi-Fi
    OpenAgricultureTechnology.com  ·  the Sketch Library
    -----------------------------------------------------------------------------
-   The 2.0 timer, plus:
+   The OAT Cycle Timer (2.0), plus:
 
    TWO TOWERS per board. Each has its own day and night watering patterns, its own
      pump (the relay for tower 1 and/or a smart plug; tower 2 a plug or a second relay),
@@ -50,6 +50,10 @@
      21 / 22  I2C SDA / SCL (SHT-30, SCD4x)      the rest are settings, off until set
 
    CHANGELOG
+     3.0.8  Named OAT Tower Controller (it was published as Cycle Timer 3.0): the
+            control page, the Status page and the installer say so. The board's own
+            network keeps its OAT-Timer3 name, so paired plugs stay joined. Nothing
+            else changed.
      3.0.7  A float pin must have a pull-up: GPIO 34 to 39 (input-only, with none)
             are refused for the floats, with the reason, and a saved one is turned
             off at start. A float there read at random. Nothing else changed.
@@ -82,12 +86,12 @@
 // ---------------------------------------------------------------------------
 // 1. Identity
 // ---------------------------------------------------------------------------
-#define TIER        "oat-cycle-timer-plus"
-#define FW_SEMVER   "3.0.7"
+#define TIER        "oat-cycle-timer-plus"   // an identifier (folder, readings): kept through the 3.0.8 rename
+#define FW_SEMVER   "3.0.8"
 #if defined(OAT_CT_BLE)
-#define FW_VERSION  "OAT-Cycle-Timer-Plus/3.0.7+ble"
+#define FW_VERSION  "OAT-Tower-Controller/3.0.8+ble"
 #else
-#define FW_VERSION  "OAT-Cycle-Timer-Plus/3.0.7"
+#define FW_VERSION  "OAT-Tower-Controller/3.0.8"
 #endif
 #define NVS_NS      "oattimer3"       // its own: a 2.0 board reflashed to 3.0 starts clean
 
